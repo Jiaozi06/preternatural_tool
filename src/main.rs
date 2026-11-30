@@ -179,6 +179,8 @@ struct App {
     overlay_opacity: u8,
     update_mirror: bool,
     update_receiver: Option<Receiver<Result<updates::OnlineManifest, String>>>,
+    checking_startup_update: bool,
+    startup_update_notice: Option<updates::OnlineManifest>,
     download_receiver: Option<Receiver<Result<std::path::PathBuf, String>>>,
     download_status: Option<String>,
     online_manifest: Option<updates::OnlineManifest>,
@@ -559,6 +561,8 @@ impl App {
             overlay_opacity: default_overlay_opacity(),
             update_mirror: false,
             update_receiver: None,
+            checking_startup_update: false,
+            startup_update_notice: None,
             download_receiver: None,
             download_status: None,
             online_manifest: None,
@@ -787,6 +791,7 @@ impl App {
         if self.update_mirror != saved.update_mirror {
             self.update_mirror = saved.update_mirror;
             self.update_receiver = None;
+            self.checking_startup_update = false;
             self.online_manifest = None;
             self.update_status = None;
         }
@@ -831,6 +836,7 @@ impl App {
     }
 
     fn fetch_online_manifest(&mut self) {
+        self.checking_startup_update = false;
         self.online_manifest = None;
         self.update_status = Some("正在获取在线信息…".into());
         let mirror = self.update_mirror;
@@ -844,6 +850,48 @@ impl App {
         {
             self.update_receiver = None;
             self.update_status = Some(format!("检查失败：{error}"));
+        }
+    }
+
+    fn check_startup_update(&mut self) {
+        self.fetch_online_manifest();
+        self.checking_startup_update = self.update_receiver.is_some();
+    }
+
+    fn show_startup_update(&mut self, ctx: &egui::Context) {
+        let Some(manifest) = &self.startup_update_notice else {
+            return;
+        };
+        let mut download = false;
+        let mut dismiss = false;
+        egui::Window::new("发现新版本")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "v{} 已可下载。当前版本 v{}",
+                    manifest.version, CURRENT_VERSION
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    dismiss = ui.button("稍后").clicked();
+                    download = ui.button("下载并切换快捷方式").clicked();
+                });
+            });
+        if download {
+            if let Some(manifest) = self.startup_update_notice.take() {
+                let url = if self.update_mirror {
+                    manifest.mirror_download_url
+                } else {
+                    manifest.download_url
+                };
+                self.download_update(url, manifest.version);
+                self.page = Page::Settings;
+            }
+        } else if dismiss || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.startup_update_notice = None;
         }
     }
 
@@ -1782,15 +1830,23 @@ impl eframe::App for App {
         if let Some(receiver) = &self.update_receiver {
             match receiver.try_recv() {
                 Ok(Ok(manifest)) => {
+                    if std::mem::take(&mut self.checking_startup_update)
+                        && updates::is_newer(&manifest.version, CURRENT_VERSION)
+                    {
+                        self.listening = None;
+                        self.startup_update_notice = Some(manifest.clone());
+                    }
                     self.update_status = None;
                     self.online_manifest = Some(manifest);
                     self.update_receiver = None;
                 }
                 Ok(Err(error)) => {
+                    self.checking_startup_update = false;
                     self.update_status = Some(format!("在线获取失败：{error}"));
                     self.update_receiver = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.checking_startup_update = false;
                     self.update_status = Some("在线获取失败：网络请求已退出。".into());
                     self.update_receiver = None;
                 }
@@ -1815,6 +1871,8 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
+        let update_prompt = !confirming_hotkey && self.startup_update_notice.is_some();
+        let modal_open = confirming_hotkey || update_prompt;
         egui::TopBottomPanel::bottom("controls")
             .frame(
                 egui::Frame::none()
@@ -1856,7 +1914,7 @@ impl eframe::App for App {
                             .fill(ACCENT)
                             .min_size(egui::vec2(106.0, 34.0));
                         if ui
-                            .add_enabled(!consumed_click && !confirming_hotkey, action)
+                            .add_enabled(!consumed_click && !modal_open, action)
                             .clicked()
                         {
                             if active {
@@ -1876,7 +1934,7 @@ impl eframe::App for App {
                     .inner_margin(24.0),
             )
             .show(ctx, |ui| {
-                if confirming_hotkey {
+                if modal_open {
                     ui.disable();
                 }
                 egui::ScrollArea::vertical()
@@ -1944,6 +2002,9 @@ impl eframe::App for App {
                     });
             });
         self.show_hotkey_conflict(ctx);
+        if update_prompt {
+            self.show_startup_update(ctx);
+        }
         if let Some(worker) = &self.worker {
             worker.enabled.store(self.enabled_mask(), Ordering::Relaxed);
         }
@@ -2448,6 +2509,7 @@ fn main() -> eframe::Result<()> {
                         .get_or_insert_with(|| format!("功能悬浮窗初始化失败：{error}"));
                 }
             }
+            app.check_startup_update();
             Ok(Box::new(app))
         }),
     )
