@@ -173,6 +173,7 @@ struct App {
     running_apps: Vec<processes::RunningApp>,
     apps_refreshed: Option<Instant>,
     worker: Option<Worker>,
+    auto_start_hotkeys: bool,
     tray: Option<tray::Tray>,
     overlay: Option<overlay::Overlay>,
     overlay_enabled: bool,
@@ -290,6 +291,8 @@ struct ConfigBackup {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedSettings {
+    #[serde(default)]
+    auto_start_hotkeys: bool,
     pickup: u32,
     #[serde(default = "enabled_by_default")]
     pickup_enabled: bool,
@@ -555,6 +558,7 @@ impl App {
             running_apps: Vec::new(),
             apps_refreshed: None,
             worker: None,
+            auto_start_hotkeys: false,
             tray: None,
             overlay: None,
             overlay_enabled: true,
@@ -664,6 +668,7 @@ impl App {
     }
 
     fn apply_settings(&mut self, saved: SavedSettings) {
+        self.auto_start_hotkeys = saved.auto_start_hotkeys;
         self.pickup = restore_binding(saved.pickup, Binding::new(b'G' as u32, "G"), &[], false);
         self.spear = restore_binding(
             saved.spear,
@@ -1607,6 +1612,10 @@ impl App {
             ui.colored_label(MUTED, "数值越低越透明；设置会自动保存。");
         });
         ui.add_space(12.0);
+        card(ui, |ui| {
+            feature_header(ui, "启动软件时自动开启热键", &mut self.auto_start_hotkeys);
+        });
+        ui.add_space(12.0);
         self.config_backup_card(ui);
         ui.add_space(12.0);
         card(ui, |ui| {
@@ -1717,6 +1726,7 @@ fn restore_binding(saved: u32, default: Binding, used: &[u32], reserve_space: bo
 impl App {
     fn saved_settings(&self) -> SavedSettings {
         SavedSettings {
+            auto_start_hotkeys: self.auto_start_hotkeys,
             pickup: self.pickup.code,
             pickup_enabled: self.pickup_enabled,
             f_repeat_enabled: self.f_repeat_enabled,
@@ -2508,6 +2518,9 @@ fn main() -> eframe::Result<()> {
                     app.error
                         .get_or_insert_with(|| format!("功能悬浮窗初始化失败：{error}"));
                 }
+            }
+            if app.auto_start_hotkeys {
+                app.start();
             }
             app.check_startup_update();
             Ok(Box::new(app))

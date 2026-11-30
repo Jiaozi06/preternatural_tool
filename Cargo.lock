@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "game-macro"
-version = "1.4.6"
+version = "1.4.7"
 dependencies = [
  "eframe",
  "raw-window-handle",
