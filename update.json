@@ -1,11 +1,11 @@
 {
-  "version": "1.4.2",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.2",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.2/LvwanToolbox-v1.4.2.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.2/LvwanToolbox-v1.4.2.exe",
+  "version": "1.4.5",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.5",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.5/LvwanToolbox-v1.4.5.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.5/LvwanToolbox-v1.4.5.exe",
   "changelog": [
-    "新增多开管理，编号实例共用原始 Data，可启动、切换和关闭窗口。",
-    "支持删除编号实例的 EXE 和共享 Data 联接。",
-    "设置页新增交流群入口「☁️云朵收容所」。"
+    "设置页支持复制和导入配置 JSON。",
+    "热键冲突时可确认转移，原功能显示为未绑定。",
+    "快速飞新增可选抱人步骤，抱人键默认 H。"
   ]
 }
