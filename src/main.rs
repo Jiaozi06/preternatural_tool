@@ -667,7 +667,52 @@ impl App {
         self.apply_settings(saved);
     }
 
+    fn apply_feature_parameters(&mut self, saved: &SavedSettings) {
+        if SLOTS.contains(&saved.weapon) && SLOTS.contains(&saved.swap) {
+            self.weapon = saved.weapon;
+            self.swap = saved.swap;
+        }
+        self.pickup_interval_ms = saved.pickup_interval_ms.max(1);
+        self.delays = saved.delays;
+        self.delays[2] = self.delays[2].max(20);
+        self.delays[4] = self.delays[4].max(20);
+        self.spear_cooldown_ms = saved.spear_cooldown_ms;
+        if saved.whip.slots.iter().all(|slot| SLOTS.contains(slot)) {
+            self.whip_slots = saved.whip.slots;
+        }
+        self.whip_charge_ms = saved.whip.charge_ms.max(1);
+        self.whip_equip_ms = saved.whip_equip_ms;
+        self.whip_wait_ms = saved.whip.wait_ms;
+        if saved
+            .whip_switch
+            .slots
+            .iter()
+            .all(|slot| SLOTS.contains(slot))
+        {
+            self.whip_switch_slots = saved.whip_switch.slots;
+        }
+        self.whip_switch_charge_ms = saved.whip_switch.charge_ms.max(1);
+        self.whip_switch_recovery_ms = saved.whip_switch.wait_ms;
+        self.whip_switch_return_ms = saved.whip_switch_return_ms;
+        self.whip_switch_cooldown_ms = saved.whip_switch_cooldown_ms;
+        self.spin_pixels = saved.spin.pixels.max(1);
+        if SLOTS.contains(&saved.whip_no_slow.slot) {
+            self.revolver_slot = saved.whip_no_slow.slot;
+        }
+        self.whip_no_slow_charge_ms = saved.whip_no_slow.charge_ms.clamp(10, 60_000);
+        self.revolver_wait_ms = saved.whip_no_slow.revolver_wait_ms.clamp(10, 60_000);
+        if SLOTS.contains(&saved.flight.jet_slot) {
+            self.jet_slot = saved.flight.jet_slot;
+        }
+        self.jet_equip_delay_ms = saved.flight.jet_equip_delay_ms;
+        self.jet_delay_ms = saved.flight.jet_delay_ms;
+        self.side_ms = saved.flight.side_ms.max(1);
+        self.side_segments.clone_from(&saved.flight.side_segments);
+        self.side_random_max_ms = saved.flight.side_random_max_ms;
+    }
+
     fn apply_settings(&mut self, saved: SavedSettings) {
+        self.apply_feature_parameters(&saved);
         self.auto_start_hotkeys = saved.auto_start_hotkeys;
         self.pickup = restore_binding(saved.pickup, Binding::new(b'G' as u32, "G"), &[], false);
         self.spear = restore_binding(
@@ -678,17 +723,6 @@ impl App {
         );
         self.attack = Binding::from_code(saved.attack)
             .unwrap_or_else(|| Binding::mouse(egui::PointerButton::Primary));
-        if SLOTS.contains(&saved.weapon) {
-            self.weapon = saved.weapon;
-        }
-        if SLOTS.contains(&saved.swap) {
-            self.swap = saved.swap;
-        }
-        self.pickup_interval_ms = saved.pickup_interval_ms.max(1);
-        self.delays = saved.delays;
-        self.delays[2] = self.delays[2].max(20);
-        self.delays[4] = self.delays[4].max(20);
-        self.spear_cooldown_ms = saved.spear_cooldown_ms;
         self.pickup_enabled = saved.pickup_enabled;
         self.f_repeat_enabled = saved.f_repeat_enabled;
         self.spear_enabled = saved.spear_enabled;
@@ -709,12 +743,6 @@ impl App {
             false,
         );
         self.whip_enabled = whip.enabled;
-        if whip.slots.iter().all(|slot| SLOTS.contains(slot)) {
-            self.whip_slots = whip.slots;
-        }
-        self.whip_charge_ms = whip.charge_ms.max(1);
-        self.whip_equip_ms = saved.whip_equip_ms;
-        self.whip_wait_ms = whip.wait_ms;
         let whip_switch = saved.whip_switch;
         self.whip_switch = restore_binding(
             whip_switch.key,
@@ -729,13 +757,6 @@ impl App {
             false,
         );
         self.whip_switch_enabled = whip_switch.enabled;
-        if whip_switch.slots.iter().all(|slot| SLOTS.contains(slot)) {
-            self.whip_switch_slots = whip_switch.slots;
-        }
-        self.whip_switch_charge_ms = whip_switch.charge_ms.max(1);
-        self.whip_switch_recovery_ms = whip_switch.wait_ms;
-        self.whip_switch_return_ms = saved.whip_switch_return_ms;
-        self.whip_switch_cooldown_ms = saved.whip_switch_cooldown_ms;
         let spin = saved.spin;
         self.spin = restore_binding(
             spin.key,
@@ -751,7 +772,6 @@ impl App {
             false,
         );
         self.spin_enabled = spin.enabled;
-        self.spin_pixels = spin.pixels.max(1);
         let no_slow = saved.whip_no_slow;
         self.whip_no_slow = restore_binding(
             no_slow.key,
@@ -768,25 +788,12 @@ impl App {
             false,
         );
         self.whip_no_slow_enabled = no_slow.enabled;
-        if SLOTS.contains(&no_slow.slot) {
-            self.revolver_slot = no_slow.slot;
-        }
-        self.whip_no_slow_charge_ms = no_slow.charge_ms.clamp(10, 60_000);
-        self.revolver_wait_ms = no_slow.revolver_wait_ms.clamp(10, 60_000);
         self.quick_enabled = flight.quick_enabled;
         self.side_enabled = flight.side_enabled;
-        if SLOTS.contains(&flight.jet_slot) {
-            self.jet_slot = flight.jet_slot;
-        }
-        self.jet_equip_delay_ms = flight.jet_equip_delay_ms;
-        self.jet_delay_ms = flight.jet_delay_ms;
         self.quick_carry_enabled = flight.quick_carry_enabled;
         self.quick_carry_key = Binding::from_code(flight.quick_carry_key)
             .filter(|binding| binding.code > 6 && binding.code != 0x20)
             .unwrap_or(DEFAULT_CARRY);
-        self.side_ms = flight.side_ms.max(1);
-        self.side_segments = flight.side_segments;
-        self.side_random_max_ms = flight.side_random_max_ms;
         self.side_toggle_mode = flight.side_toggle_mode;
         self.quick_auto_side = flight.quick_auto_side;
         self.target_path = saved.target_path;
@@ -1478,6 +1485,7 @@ impl App {
             let mut apply = false;
             let mut cancel = false;
             if let Some(json) = &mut self.config_import {
+                ui.colored_label(MUTED, "仅导入功能参数，保留当前热键、开关和游戏路径。");
                 ui.add(
                     egui::TextEdit::multiline(json)
                         .hint_text("在这里粘贴配置 JSON")
@@ -1488,7 +1496,7 @@ impl App {
                     apply = ui
                         .add_enabled(
                             self.worker.is_none() && !json.trim().is_empty(),
-                            egui::Button::new("应用并覆盖当前配置"),
+                            egui::Button::new("导入功能参数"),
                         )
                         .clicked();
                     cancel = ui.button("取消").clicked();
@@ -1503,10 +1511,9 @@ impl App {
                 );
                 self.config_status = Some(match parsed {
                     Ok(backup) if backup.format_version == CONFIG_FORMAT_VERSION => {
-                        self.apply_settings(backup.settings);
-                        self.multi_instance.directory = backup.multi_instance_directory;
+                        self.apply_feature_parameters(&backup.settings);
                         self.config_import = None;
-                        "配置已导入。".into()
+                        "功能参数已导入。".into()
                     }
                     Ok(backup) => format!("不支持配置格式版本 {}。", backup.format_version),
                     Err(error) => format!("无法读取配置 JSON：{error}"),
