@@ -207,6 +207,9 @@ fn matches_foreground() -> bool {
 }
 
 fn handle_button(vk: u32, up: bool, foreground: bool) -> bool {
+    if vk == 0 {
+        return false;
+    }
     let Some(index) = BINDINGS
         .iter()
         .position(|binding| binding.load(Relaxed) == vk as usize)
@@ -319,7 +322,9 @@ impl Hotkeys {
         let mut held_mask = 0;
         for (index, (binding, code)) in BINDINGS.iter().zip(bindings).enumerate() {
             binding.store(code as usize, Relaxed);
-            held_mask |= held(code) << index;
+            if code != 0 {
+                held_mask |= held(code) << index;
+            }
         }
         HELD.store(held_mask, Relaxed);
         SPACE_DOWN.store(held(0x20), Relaxed);

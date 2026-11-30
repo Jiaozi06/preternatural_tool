@@ -38,6 +38,7 @@ pub struct Settings {
     pub jet_slot: u32,
     pub jet_equip_delay_ms: u32,
     pub jet_delay_ms: u32,
+    pub quick_carry_key: Option<u32>,
     pub side: u32,
     pub side_ms: u32,
     pub side_segments: Vec<crate::flight::SideSegment>,
@@ -191,6 +192,7 @@ pub fn run(
         settings.jet_slot,
         settings.jet_equip_delay_ms,
         settings.jet_delay_ms,
+        settings.quick_carry_key,
     )?;
     let mut whip = DualWhip::new(
         settings.whip_slots,

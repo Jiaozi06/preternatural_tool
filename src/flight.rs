@@ -7,6 +7,7 @@ use windows_sys::Win32::Security::Cryptography::{
 
 const SLOT_HOLD: Duration = Duration::from_millis(10);
 const JUMP_HOLD: Duration = Duration::from_millis(20);
+const CARRY_HOLD: Duration = Duration::from_millis(20);
 const SPACE_TAKEOVER: Duration = Duration::from_millis(300);
 
 pub const DEFAULT_JET_DELAY_MS: u32 = 100;
@@ -39,6 +40,7 @@ pub struct QuickFlight {
     slot: [Input; 2],
     jump: [Input; 2],
     jet: [Input; 2],
+    carry: Option<[Input; 2]>,
     equip_delay: Duration,
     jet_delay: Duration,
     stage: Option<Stage>,
@@ -57,20 +59,32 @@ enum Step {
     SelectSlot,
     ReleaseSlot,
     PressJet,
+    PressCarry,
+    ReleaseCarry,
     Jump,
     ReleaseJump,
 }
 
 impl QuickFlight {
-    pub fn new(slot: u32, equip_delay_ms: u32, delay_ms: u32) -> io::Result<Self> {
+    pub fn new(
+        slot: u32,
+        equip_delay_ms: u32,
+        delay_ms: u32,
+        carry_key: Option<u32>,
+    ) -> io::Result<Self> {
         let slot = scan(slot)?;
         let space = scan(0x20)?;
+        let carry = carry_key
+            .map(scan)
+            .transpose()?
+            .map(|scan| [key(scan, false), key(scan, true)]);
         let left_down = mouse_button(1, false).expect("left mouse button");
         let left_up = mouse_button(1, true).expect("left mouse button");
         Ok(Self {
             slot: [key(slot, false), key(slot, true)],
             jump: [key(space, false), key(space, true)],
             jet: [left_down, left_up],
+            carry,
             equip_delay: Duration::from_millis(equip_delay_ms.into()),
             jet_delay: Duration::from_millis(delay_ms.into()),
             stage: None,
@@ -88,7 +102,13 @@ impl QuickFlight {
     fn jet_started(&self) -> bool {
         matches!(
             self.stage,
-            Some(Stage::HoldingJet | Stage::Step(Step::Jump | Step::ReleaseJump, _))
+            Some(
+                Stage::HoldingJet
+                    | Stage::Step(
+                        Step::PressCarry | Step::ReleaseCarry | Step::Jump | Step::ReleaseJump,
+                        _
+                    )
+            )
         )
     }
 
@@ -144,7 +164,18 @@ impl QuickFlight {
                 let (event, following) = match step {
                     Step::SelectSlot => (&self.slot[0], Some((Step::ReleaseSlot, SLOT_HOLD))),
                     Step::ReleaseSlot => (&self.slot[1], Some((Step::PressJet, self.equip_delay))),
+                    Step::PressJet if self.carry.is_some() => {
+                        (&self.jet[0], Some((Step::PressCarry, Duration::ZERO)))
+                    }
                     Step::PressJet => (&self.jet[0], Some((Step::Jump, self.jet_delay))),
+                    Step::PressCarry => (
+                        &self.carry.as_ref().expect("configured carry key")[0],
+                        Some((Step::ReleaseCarry, CARRY_HOLD)),
+                    ),
+                    Step::ReleaseCarry => (
+                        &self.carry.as_ref().expect("configured carry key")[1],
+                        Some((Step::Jump, self.jet_delay.saturating_sub(CARRY_HOLD))),
+                    ),
                     Step::Jump => (&self.jump[0], Some((Step::ReleaseJump, JUMP_HOLD))),
                     Step::ReleaseJump => (&self.jump[1], None),
                 };
@@ -161,6 +192,9 @@ impl QuickFlight {
     fn cancel(&mut self) -> io::Result<()> {
         let key_release = match self.stage {
             Some(Stage::Step(Step::ReleaseSlot, _)) => send(&self.slot[1..]),
+            Some(Stage::Step(Step::ReleaseCarry, _)) => {
+                send(&self.carry.as_ref().expect("configured carry key")[1..])
+            }
             Some(Stage::Step(Step::ReleaseJump, _)) => send(&self.jump[1..]),
             _ => Ok(()),
         };

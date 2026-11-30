@@ -39,7 +39,9 @@ const FIELD_HEIGHT: f32 = 28.0;
 const WINDOW_FIELD_WIDTH: f32 = 246.0;
 const SLOTS: [u8; 7] = [7, 1, 2, 3, 4, 5, 6];
 const SETTINGS_KEY: &str = "macro-settings";
+const CONFIG_FORMAT_VERSION: u32 = 1;
 const DEFAULT_QUICK: Binding = Binding::new(0x75, "F6");
+const DEFAULT_CARRY: Binding = Binding::new(b'H' as u32, "H");
 const DEFAULT_SIDE: Binding = Binding::new(0x76, "F7");
 const DEFAULT_WHIP: Binding = Binding::new(0x78, "F9");
 const DEFAULT_WHIP_SWITCH: Binding = Binding::new(0x79, "F10");
@@ -127,6 +129,7 @@ struct App {
     swap: u8,
     attack: Binding,
     listening: Option<HotkeyField>,
+    hotkey_conflict: Option<HotkeyConflict>,
     delays: [u32; 5],
     spear_cooldown_ms: u32,
     whip: Binding,
@@ -147,6 +150,8 @@ struct App {
     jet_slot: u8,
     jet_equip_delay_ms: u32,
     jet_delay_ms: u32,
+    quick_carry_enabled: bool,
+    quick_carry_key: Binding,
     side: Binding,
     side_enabled: bool,
     side_ms: u32,
@@ -178,6 +183,8 @@ struct App {
     download_status: Option<String>,
     online_manifest: Option<updates::OnlineManifest>,
     update_status: Option<String>,
+    config_import: Option<String>,
+    config_status: Option<String>,
     running: bool,
     error: Option<String>,
 }
@@ -196,12 +203,37 @@ enum HotkeyField {
     Pickup,
     Spear,
     Quick,
+    Carry,
     Side,
     Whip,
     WhipSwitch,
     Spin,
     WhipNoSlow,
     Attack,
+}
+
+impl HotkeyField {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pickup => "快捷拾取",
+            Self::Spear => "长枪瞬切",
+            Self::Quick => "快速飞",
+            Self::Carry => "抱人键",
+            Self::Side => "左右飞",
+            Self::Whip => "双鞭",
+            Self::WhipSwitch => "鞭子瞬切",
+            Self::Spin => "转圈圈",
+            Self::WhipNoSlow => "卡鞭子无减速",
+            Self::Attack => "攻击键",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HotkeyConflict {
+    destination: HotkeyField,
+    occupied_by: HotkeyField,
+    binding: Binding,
 }
 
 #[derive(Clone, Copy)]
@@ -211,6 +243,8 @@ struct Binding {
 }
 
 impl Binding {
+    const UNBOUND: Self = Self::new(0, "—");
+
     const fn new(code: u32, label: &'static str) -> Self {
         Self { code, label }
     }
@@ -243,6 +277,13 @@ impl Binding {
         };
         Some(Self::mouse(button))
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ConfigBackup {
+    format_version: u32,
+    settings: SavedSettings,
+    multi_instance_directory: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -353,6 +394,10 @@ struct SavedFlight {
     #[serde(default = "flight::default_equip_delay_ms")]
     jet_equip_delay_ms: u32,
     jet_delay_ms: u32,
+    #[serde(default)]
+    quick_carry_enabled: bool,
+    #[serde(default = "default_carry_code")]
+    quick_carry_key: u32,
     side: u32,
     side_enabled: bool,
     #[serde(deserialize_with = "deserialize_side_interval")]
@@ -365,6 +410,10 @@ struct SavedFlight {
     side_toggle_mode: bool,
     #[serde(default)]
     quick_auto_side: bool,
+}
+
+fn default_carry_code() -> u32 {
+    DEFAULT_CARRY.code
 }
 
 #[derive(serde::Deserialize)]
@@ -423,6 +472,8 @@ impl Default for SavedFlight {
             jet_slot: 7,
             jet_equip_delay_ms: flight::default_equip_delay_ms(),
             jet_delay_ms: DEFAULT_JET_DELAY_MS,
+            quick_carry_enabled: false,
+            quick_carry_key: default_carry_code(),
             side: DEFAULT_SIDE.code,
             side_enabled: true,
             side_ms: DEFAULT_SIDE_MS,
@@ -458,6 +509,7 @@ impl App {
             swap: 2,
             attack: Binding::mouse(egui::PointerButton::Primary),
             listening: None,
+            hotkey_conflict: None,
             delays: DEFAULT_DELAYS,
             spear_cooldown_ms: DEFAULT_SWITCH_COOLDOWN_MS,
             whip: DEFAULT_WHIP,
@@ -478,6 +530,8 @@ impl App {
             jet_slot: 7,
             jet_equip_delay_ms: flight::default_equip_delay_ms(),
             jet_delay_ms: DEFAULT_JET_DELAY_MS,
+            quick_carry_enabled: false,
+            quick_carry_key: DEFAULT_CARRY,
             side: DEFAULT_SIDE,
             side_enabled: true,
             side_ms: DEFAULT_SIDE_MS,
@@ -509,6 +563,8 @@ impl App {
             download_status: None,
             online_manifest: None,
             update_status: None,
+            config_import: None,
+            config_status: None,
             running: false,
             error: None,
         }
@@ -530,7 +586,7 @@ impl App {
         if bindings
             .iter()
             .enumerate()
-            .any(|(index, code)| bindings[..index].contains(code))
+            .any(|(index, code)| *code != 0 && bindings[..index].contains(code))
         {
             return Err("请为各功能设置不同的热键。");
         }
@@ -556,6 +612,9 @@ impl App {
             jet_slot: u32::from(b'0' + self.jet_slot),
             jet_equip_delay_ms: self.jet_equip_delay_ms,
             jet_delay_ms: self.jet_delay_ms,
+            quick_carry_key: self
+                .quick_carry_enabled
+                .then_some(self.quick_carry_key.code),
             side: self.side.code,
             side_ms: self.side_ms.max(1),
             side_segments: {
@@ -597,15 +656,19 @@ impl App {
         let Some(saved) = eframe::get_value::<SavedSettings>(storage, SETTINGS_KEY) else {
             return;
         };
-        let pickup = Binding::from_code(saved.pickup).filter(|binding| binding.code != 1);
-        let spear = Binding::from_code(saved.spear).filter(|binding| binding.code != 1);
-        if let (Some(pickup), Some(spear)) = (pickup, spear) {
-            if pickup.code != spear.code {
-                self.pickup = pickup;
-                self.spear = spear;
-            }
-        }
-        self.attack = Binding::from_code(saved.attack).unwrap_or(self.attack);
+        self.apply_settings(saved);
+    }
+
+    fn apply_settings(&mut self, saved: SavedSettings) {
+        self.pickup = restore_binding(saved.pickup, Binding::new(b'G' as u32, "G"), &[], false);
+        self.spear = restore_binding(
+            saved.spear,
+            Binding::new(b'H' as u32, "H"),
+            &[self.pickup.code],
+            false,
+        );
+        self.attack = Binding::from_code(saved.attack)
+            .unwrap_or_else(|| Binding::mouse(egui::PointerButton::Primary));
         if SLOTS.contains(&saved.weapon) {
             self.weapon = saved.weapon;
         }
@@ -708,6 +771,10 @@ impl App {
         }
         self.jet_equip_delay_ms = flight.jet_equip_delay_ms;
         self.jet_delay_ms = flight.jet_delay_ms;
+        self.quick_carry_enabled = flight.quick_carry_enabled;
+        self.quick_carry_key = Binding::from_code(flight.quick_carry_key)
+            .filter(|binding| binding.code > 6 && binding.code != 0x20)
+            .unwrap_or(DEFAULT_CARRY);
         self.side_ms = flight.side_ms.max(1);
         self.side_segments = flight.side_segments;
         self.side_random_max_ms = flight.side_random_max_ms;
@@ -717,7 +784,12 @@ impl App {
         self.target_title = saved.target_title;
         self.overlay_enabled = saved.overlay_enabled;
         self.overlay_opacity = saved.overlay_opacity.clamp(20, 100);
-        self.update_mirror = saved.update_mirror;
+        if self.update_mirror != saved.update_mirror {
+            self.update_mirror = saved.update_mirror;
+            self.update_receiver = None;
+            self.online_manifest = None;
+            self.update_status = None;
+        }
     }
 
     fn enabled_mask(&self) -> usize {
@@ -801,6 +873,7 @@ impl App {
             HotkeyField::Pickup => self.pickup_enabled,
             HotkeyField::Spear | HotkeyField::Attack => self.spear_enabled,
             HotkeyField::Quick => self.quick_enabled,
+            HotkeyField::Carry => self.quick_enabled && self.quick_carry_enabled,
             HotkeyField::Side => self.side_enabled,
             HotkeyField::Whip => self.whip_enabled,
             HotkeyField::WhipSwitch => self.whip_switch_enabled,
@@ -823,7 +896,10 @@ impl App {
                     button,
                     pressed: false,
                     ..
-                } => *button != egui::PointerButton::Primary || field == HotkeyField::Attack,
+                } => {
+                    field != HotkeyField::Carry
+                        && (*button != egui::PointerButton::Primary || field == HotkeyField::Attack)
+                }
                 _ => false,
             })?;
             Some(input.events.remove(event))
@@ -851,6 +927,10 @@ impl App {
             ),
             _ => return false,
         };
+        if field == HotkeyField::Carry && binding.code == 0x20 {
+            self.error = Some("空格用于跳跃，请为抱人选择其他键。".into());
+            return false;
+        }
         if matches!(
             field,
             HotkeyField::Quick | HotkeyField::Side | HotkeyField::Spin
@@ -859,7 +939,7 @@ impl App {
             self.error = Some("空格用于停止快速飞，请为飞行选择其他热键。".into());
             return false;
         }
-        let defaults = [
+        let bindings = [
             (HotkeyField::Pickup, self.pickup),
             (HotkeyField::Spear, self.spear),
             (HotkeyField::Quick, self.quick),
@@ -869,29 +949,86 @@ impl App {
             (HotkeyField::Spin, self.spin),
             (HotkeyField::WhipNoSlow, self.whip_no_slow),
         ];
-        if field != HotkeyField::Attack
-            && defaults
-                .iter()
-                .any(|(other, assigned)| *other != field && binding.code == assigned.code)
-        {
-            self.error = Some("这个键已分配给另一个功能，请按其他键。".into());
-            return false;
+        self.listening = None;
+        self.error = None;
+        if !matches!(field, HotkeyField::Attack | HotkeyField::Carry) {
+            if let Some((occupied_by, _)) = bindings
+                .into_iter()
+                .find(|(other, assigned)| *other != field && binding.code == assigned.code)
+            {
+                self.hotkey_conflict = Some(HotkeyConflict {
+                    destination: field,
+                    occupied_by,
+                    binding,
+                });
+                return true;
+            }
         }
-        let current = match field {
+        *self.binding_mut(field) = binding;
+        mouse_click
+    }
+
+    fn binding_mut(&mut self, field: HotkeyField) -> &mut Binding {
+        match field {
             HotkeyField::Pickup => &mut self.pickup,
             HotkeyField::Spear => &mut self.spear,
             HotkeyField::Quick => &mut self.quick,
+            HotkeyField::Carry => &mut self.quick_carry_key,
             HotkeyField::Side => &mut self.side,
             HotkeyField::Whip => &mut self.whip,
             HotkeyField::WhipSwitch => &mut self.whip_switch,
             HotkeyField::Spin => &mut self.spin,
             HotkeyField::WhipNoSlow => &mut self.whip_no_slow,
             HotkeyField::Attack => &mut self.attack,
+        }
+    }
+
+    fn resolve_hotkey_conflict(&mut self, confirmed: bool) {
+        if let Some(conflict) = self.hotkey_conflict.take() {
+            if confirmed {
+                *self.binding_mut(conflict.occupied_by) = Binding::UNBOUND;
+                *self.binding_mut(conflict.destination) = conflict.binding;
+            }
+        }
+    }
+
+    fn show_hotkey_conflict(&mut self, ctx: &egui::Context) {
+        let Some(conflict) = self.hotkey_conflict else {
+            return;
         };
-        *current = binding;
-        self.listening = None;
-        self.error = None;
-        mouse_click
+        let mut decision = None;
+        egui::Window::new("热键已被占用")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(360.0);
+                ui.label(format!(
+                    "是否将「{}」的热键设置为「{}」？",
+                    conflict.destination.name(),
+                    conflict.binding.label,
+                ));
+                ui.label(format!(
+                    "该热键已被「{}」占用。继续设置会解除该功能的热键。",
+                    conflict.occupied_by.name(),
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        decision = Some(false);
+                    }
+                    if ui.button("确定").clicked() {
+                        decision = Some(true);
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            decision = Some(false);
+        }
+        if let Some(confirmed) = decision {
+            self.resolve_hotkey_conflict(confirmed);
+        }
     }
 
     fn hotkey_button(&mut self, ui: &mut egui::Ui, field: HotkeyField) {
@@ -900,6 +1037,7 @@ impl App {
             HotkeyField::Pickup => self.pickup.label,
             HotkeyField::Spear => self.spear.label,
             HotkeyField::Quick => self.quick.label,
+            HotkeyField::Carry => self.quick_carry_key.label,
             HotkeyField::Side => self.side.label,
             HotkeyField::Whip => self.whip.label,
             HotkeyField::WhipSwitch => self.whip_switch.label,
@@ -916,7 +1054,9 @@ impl App {
         };
         let response =
             ui.add_sized(field_size(), button)
-                .on_hover_text(if field == HotkeyField::Attack {
+                .on_hover_text(if field == HotkeyField::Carry {
+                    "点击后按键盘键，Esc 取消"
+                } else if field == HotkeyField::Attack {
                     "点击后按键盘键或鼠标键"
                 } else {
                     "支持字母、数字、功能键、空格、Tab 和鼠标右键、中键、侧键"
@@ -1142,6 +1282,14 @@ impl App {
                         egui::DragValue::new(&mut self.jet_delay_ms).suffix(" ms"),
                     );
                 });
+                row(ui, "秒飞时抱人", |ui| {
+                    ui.checkbox(&mut self.quick_carry_enabled, "启用");
+                });
+                if self.quick_carry_enabled {
+                    row(ui, "抱人键", |ui| {
+                        self.hotkey_button(ui, HotkeyField::Carry)
+                    });
+                }
                 row(ui, "快速飞时自动左右飞", |ui| {
                     ui.checkbox(&mut self.quick_auto_side, "持续到接管结束");
                 });
@@ -1243,6 +1391,80 @@ impl App {
         });
     }
 
+    fn config_backup_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.label(RichText::new("配置导入导出").size(19.0).strong());
+            ui.horizontal(|ui| {
+                if ui.button("复制配置 JSON").clicked() {
+                    let backup = ConfigBackup {
+                        format_version: CONFIG_FORMAT_VERSION,
+                        settings: self.saved_settings(),
+                        multi_instance_directory: self.multi_instance.directory.clone(),
+                    };
+                    self.config_status = Some(match serde_json::to_string_pretty(&backup) {
+                        Ok(json) => {
+                            ui.ctx().copy_text(json);
+                            "配置 JSON 已复制到剪贴板。".into()
+                        }
+                        Err(error) => format!("导出配置失败：{error}"),
+                    });
+                }
+                if self.config_import.is_none()
+                    && ui
+                        .add_enabled(self.worker.is_none(), egui::Button::new("导入 JSON"))
+                        .clicked()
+                {
+                    self.listening = None;
+                    self.config_status = None;
+                    self.config_import = Some(String::new());
+                }
+            });
+            if self.worker.is_some() {
+                ui.colored_label(MUTED, "停止热键后即可导入配置。");
+            }
+            let mut apply = false;
+            let mut cancel = false;
+            if let Some(json) = &mut self.config_import {
+                ui.add(
+                    egui::TextEdit::multiline(json)
+                        .hint_text("在这里粘贴配置 JSON")
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal(|ui| {
+                    apply = ui
+                        .add_enabled(
+                            self.worker.is_none() && !json.trim().is_empty(),
+                            egui::Button::new("应用并覆盖当前配置"),
+                        )
+                        .clicked();
+                    cancel = ui.button("取消").clicked();
+                });
+            }
+            if cancel {
+                self.config_import = None;
+                self.config_status = None;
+            } else if apply {
+                let parsed = serde_json::from_str::<ConfigBackup>(
+                    self.config_import.as_deref().unwrap_or_default().trim(),
+                );
+                self.config_status = Some(match parsed {
+                    Ok(backup) if backup.format_version == CONFIG_FORMAT_VERSION => {
+                        self.apply_settings(backup.settings);
+                        self.multi_instance.directory = backup.multi_instance_directory;
+                        self.config_import = None;
+                        "配置已导入。".into()
+                    }
+                    Ok(backup) => format!("不支持配置格式版本 {}。", backup.format_version),
+                    Err(error) => format!("无法读取配置 JSON：{error}"),
+                });
+            }
+            if let Some(status) = &self.config_status {
+                ui.label(status);
+            }
+        });
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         if self.online_manifest.is_none()
             && self.update_receiver.is_none()
@@ -1337,6 +1559,8 @@ impl App {
             ui.colored_label(MUTED, "数值越低越透明；设置会自动保存。");
         });
         ui.add_space(12.0);
+        self.config_backup_card(ui);
+        ui.add_space(12.0);
         card(ui, |ui| {
             row(ui, RichText::new("交流群").size(19.0).strong(), |ui| {
                 ui.hyperlink_to("☁️云朵收容所", "https://qm.qq.com/q/4zfRCMtFWM");
@@ -1421,6 +1645,9 @@ impl App {
 }
 
 fn restore_binding(saved: u32, default: Binding, used: &[u32], reserve_space: bool) -> Binding {
+    if saved == 0 {
+        return Binding::UNBOUND;
+    }
     [
         saved,
         default.code,
@@ -1439,14 +1666,9 @@ fn restore_binding(saved: u32, default: Binding, used: &[u32], reserve_space: bo
     .expect("at least one function key is unassigned")
 }
 
-impl eframe::App for App {
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(
-            storage,
-            "multi-instance-directory",
-            &self.multi_instance.directory,
-        );
-        let settings = SavedSettings {
+impl App {
+    fn saved_settings(&self) -> SavedSettings {
+        SavedSettings {
             pickup: self.pickup.code,
             pickup_enabled: self.pickup_enabled,
             f_repeat_enabled: self.f_repeat_enabled,
@@ -1464,6 +1686,8 @@ impl eframe::App for App {
                 jet_slot: self.jet_slot,
                 jet_equip_delay_ms: self.jet_equip_delay_ms,
                 jet_delay_ms: self.jet_delay_ms,
+                quick_carry_enabled: self.quick_carry_enabled,
+                quick_carry_key: self.quick_carry_key.code,
                 side: self.side.code,
                 side_enabled: self.side_enabled,
                 side_ms: self.side_ms,
@@ -1506,8 +1730,18 @@ impl eframe::App for App {
             target_title: self.target_title.clone(),
             overlay_enabled: self.overlay_enabled,
             overlay_opacity: self.overlay_opacity,
-        };
-        eframe::set_value(storage, SETTINGS_KEY, &settings);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(
+            storage,
+            "multi-instance-directory",
+            &self.multi_instance.directory,
+        );
+        eframe::set_value(storage, SETTINGS_KEY, &self.saved_settings());
     }
 
     fn auto_save_interval(&self) -> Duration {
@@ -1516,6 +1750,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let consumed_click = self.capture_hotkey(ctx);
+        let confirming_hotkey = self.hotkey_conflict.is_some();
         if let Some(receiver) = &self.download_receiver {
             match receiver.try_recv() {
                 Ok(Ok(path)) => {
@@ -1620,7 +1855,10 @@ impl eframe::App for App {
                         let action = egui::Button::new(RichText::new(label).color(Color32::WHITE))
                             .fill(ACCENT)
                             .min_size(egui::vec2(106.0, 34.0));
-                        if ui.add_enabled(!consumed_click, action).clicked() {
+                        if ui
+                            .add_enabled(!consumed_click && !confirming_hotkey, action)
+                            .clicked()
+                        {
                             if active {
                                 self.stop();
                             } else {
@@ -1638,6 +1876,9 @@ impl eframe::App for App {
                     .inner_margin(24.0),
             )
             .show(ctx, |ui| {
+                if confirming_hotkey {
+                    ui.disable();
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
@@ -1702,6 +1943,7 @@ impl eframe::App for App {
                         });
                     });
             });
+        self.show_hotkey_conflict(ctx);
         if let Some(worker) = &self.worker {
             worker.enabled.store(self.enabled_mask(), Ordering::Relaxed);
         }
@@ -2104,8 +2346,11 @@ mod tests {
         let mut app = App::new(&ctx);
         app.listening = Some(HotkeyField::Pickup);
         press(&ctx, &mut app, egui::Key::H);
-        assert!(app.error.is_some());
+        assert!(app.hotkey_conflict.is_some());
+        app.resolve_hotkey_conflict(false);
         assert_eq!(app.pickup.label, "G");
+        assert_eq!(app.spear.label, "H");
+        app.listening = Some(HotkeyField::Pickup);
         press(&ctx, &mut app, egui::Key::F8);
         assert_eq!(app.pickup.label, "F8");
         assert!(app.listening.is_none());
@@ -2130,9 +2375,16 @@ mod tests {
         assert_eq!(app.settings().unwrap().pickup, 5);
         app.listening = Some(HotkeyField::Spear);
         click(&ctx, &mut app, egui::PointerButton::Extra1);
-        assert!(app.error.is_some());
-        click(&ctx, &mut app, egui::PointerButton::Middle);
-        assert_eq!(app.settings().unwrap().spear, 4);
+        assert!(app.hotkey_conflict.is_some());
+        app.resolve_hotkey_conflict(true);
+        assert_eq!(app.settings().unwrap().spear, 5);
+        assert_eq!(app.pickup.label, "—");
+        let mut storage = TestStorage::default();
+        eframe::App::save(&mut app, &mut storage);
+        let mut reopened = App::new(&ctx);
+        reopened.restore(&storage);
+        assert_eq!(reopened.pickup.code, 0);
+        assert_eq!(reopened.spear.code, 5);
         app.listening = Some(HotkeyField::Attack);
         click(&ctx, &mut app, egui::PointerButton::Secondary);
         assert_eq!(app.settings().unwrap().attack, 2);
