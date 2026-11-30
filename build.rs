@@ -8,9 +8,18 @@ fn main() -> std::io::Result<()> {
         resource
             .set_icon(ICON)
             .set_manifest_file(MANIFEST)
-            .set("ProductName", "绿玩变异工具箱 v1.3 ©️Jiaozi")
-            .set("FileDescription", "绿玩变异工具箱 v1.3 ©️Jiaozi")
-            .set("OriginalFilename", "绿玩变异工具箱 v1.3.exe")
+            .set(
+                "ProductName",
+                concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©️Jiaozi"),
+            )
+            .set(
+                "FileDescription",
+                concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©️Jiaozi"),
+            )
+            .set(
+                "OriginalFilename",
+                concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), ".exe"),
+            )
             .set("LegalCopyright", "©️ Jiaozi");
         resource.compile()?;
     }

@@ -7,7 +7,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindowAsync, GWL_EXSTYLE,
+    SW_RESTORE, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 pub struct RunningApp {
@@ -15,6 +16,31 @@ pub struct RunningApp {
     pub path: String,
     pub title: String,
     pid: u32,
+    window: HWND,
+}
+
+impl RunningApp {
+    pub fn activate(&self) -> bool {
+        if !self.window_matches() {
+            return false;
+        }
+        unsafe {
+            if IsIconic(self.window) != 0 {
+                ShowWindowAsync(self.window, SW_RESTORE);
+            }
+            SetForegroundWindow(self.window) != 0
+        }
+    }
+
+    pub fn close(&self) -> bool {
+        self.window_matches() && unsafe { PostMessageW(self.window, WM_CLOSE, 0, 0) != 0 }
+    }
+
+    fn window_matches(&self) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(self.window, &mut pid) };
+        pid == self.pid
+    }
 }
 
 pub fn foreground_pid() -> u32 {
@@ -50,22 +76,23 @@ fn process_path(pid: u32) -> Option<String> {
 }
 
 pub fn running_apps() -> Vec<RunningApp> {
-    let mut windows: HashMap<u32, String> = HashMap::new();
+    let mut windows: HashMap<u32, (String, HWND)> = HashMap::new();
     unsafe {
         EnumWindows(
             Some(collect_window),
-            (&mut windows as *mut HashMap<u32, String>) as LPARAM,
+            (&mut windows as *mut HashMap<u32, (String, HWND)>) as LPARAM,
         )
     };
     let mut apps: Vec<_> = windows
         .into_iter()
-        .filter_map(|(pid, title)| {
+        .filter_map(|(pid, (title, window))| {
             let path = process_path(pid)?;
             Some(RunningApp {
                 name: name(&path).to_owned(),
                 path,
                 title,
                 pid,
+                window,
             })
         })
         .collect();
@@ -107,10 +134,10 @@ unsafe extern "system" fn collect_window(window: HWND, data: LPARAM) -> i32 {
     let mut title = [0; 512];
     let length = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
     if length > 0 {
-        let windows = &mut *(data as *mut HashMap<u32, String>);
+        let windows = &mut *(data as *mut HashMap<u32, (String, HWND)>);
         windows
             .entry(pid)
-            .or_insert_with(|| String::from_utf16_lossy(&title[..length as usize]));
+            .or_insert_with(|| (String::from_utf16_lossy(&title[..length as usize]), window));
     }
     1
 }

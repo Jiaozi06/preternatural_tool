@@ -3,6 +3,7 @@
 mod flight;
 mod instance;
 mod macros;
+mod multi_instance;
 mod overlay;
 mod processes;
 mod shortcuts;
@@ -30,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const ACCENT: Color32 = Color32::from_rgb(0, 95, 184);
-const WINDOW_TITLE: &str = "绿玩变异工具箱 v1.3 ©️Jiaozi";
+const WINDOW_TITLE: &str = concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©️Jiaozi");
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MUTED: Color32 = Color32::from_rgb(82, 86, 94);
 const FIELD_WIDTH: f32 = 136.0;
@@ -115,6 +116,7 @@ impl Drop for Worker {
 }
 
 struct App {
+    multi_instance: multi_instance::Manager,
     pickup: Binding,
     pickup_enabled: bool,
     f_repeat_enabled: bool,
@@ -182,6 +184,7 @@ struct App {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    MultiInstance,
     Pickup,
     Battle,
     Flight,
@@ -445,6 +448,7 @@ impl App {
         let no_slow = SavedWhipNoSlow::default();
         Self {
             pickup: Binding::new(u32::from(b'G'), "G"),
+            multi_instance: multi_instance::Manager::default(),
             pickup_enabled: true,
             f_repeat_enabled: true,
             pickup_interval_ms: DEFAULT_PICKUP_INTERVAL_MS,
@@ -587,6 +591,9 @@ impl App {
     }
 
     fn restore(&mut self, storage: &dyn eframe::Storage) {
+        if let Some(directory) = eframe::get_value(storage, "multi-instance-directory") {
+            self.multi_instance.directory = directory;
+        }
         let Some(saved) = eframe::get_value::<SavedSettings>(storage, SETTINGS_KEY) else {
             return;
         };
@@ -1331,6 +1338,12 @@ impl App {
         });
         ui.add_space(12.0);
         card(ui, |ui| {
+            row(ui, RichText::new("交流群").size(19.0).strong(), |ui| {
+                ui.hyperlink_to("☁️云朵收容所", "https://qm.qq.com/q/4zfRCMtFWM");
+            });
+        });
+        ui.add_space(12.0);
+        card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("在线更新与日志").size(19.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1428,6 +1441,11 @@ fn restore_binding(saved: u32, default: Binding, used: &[u32], reserve_space: bo
 
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(
+            storage,
+            "multi-instance-directory",
+            &self.multi_instance.directory,
+        );
         let settings = SavedSettings {
             pickup: self.pickup.code,
             pickup_enabled: self.pickup_enabled,
@@ -1628,6 +1646,7 @@ impl eframe::App for App {
                             ui.selectable_value(&mut self.page, Page::Pickup, "拾取");
                             ui.selectable_value(&mut self.page, Page::Battle, "战斗");
                             ui.selectable_value(&mut self.page, Page::Flight, "飞行");
+                            ui.selectable_value(&mut self.page, Page::MultiInstance, "多开");
                             ui.selectable_value(&mut self.page, Page::Settings, "设置");
                         });
                         ui.add_space(8.0);
@@ -1635,6 +1654,7 @@ impl eframe::App for App {
                             match self.page {
                                 Page::Flight => return self.flight_settings(ui),
                                 Page::Settings => return self.settings_page(ui),
+                                Page::MultiInstance => return self.multi_instance.show(ui),
                                 Page::Battle => {
                                     self.battle_settings(ui);
                                     ui.add_space(12.0);
