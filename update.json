@@ -1,9 +1,9 @@
 {
-  "version": "1.4.6",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.6",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.6/LvwanToolbox-v1.4.6.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.6/LvwanToolbox-v1.4.6.exe",
+  "version": "1.4.7",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.7",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.7/LvwanToolbox-v1.4.7.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.7/LvwanToolbox-v1.4.7.exe",
   "changelog": [
-    "启动时在后台检查更新，发现新版本时弹窗提醒，可直接下载或稍后处理。"
+    "新增「启动软件时自动开启热键」设置，默认关闭。"
   ]
 }
