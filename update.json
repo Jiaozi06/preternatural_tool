@@ -1,9 +1,9 @@
 {
-  "version": "1.4.7",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.7",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.7/LvwanToolbox-v1.4.7.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.7/LvwanToolbox-v1.4.7.exe",
+  "version": "1.4.8",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.8",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.8/LvwanToolbox-v1.4.8.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.8/LvwanToolbox-v1.4.8.exe",
   "changelog": [
-    "新增「启动软件时自动开启热键」设置，默认关闭。"
+    "配置导入仅应用延迟、冷却、槽位等功能参数，保留本机热键、开关状态、目标游戏和多开目录。"
   ]
 }
