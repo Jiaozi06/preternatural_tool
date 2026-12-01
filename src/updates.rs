@@ -1,10 +1,15 @@
 use std::ffi::c_void;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::mem::size_of;
-use std::path::PathBuf;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Networking::WinHttp::*;
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+};
 
 const API_PATH: &str = "/Jiaozi06/preternatural_tool/main/update.json";
 const MIRROR_PATH: &str =
@@ -45,7 +50,7 @@ pub fn fetch_manifest(mirror: bool) -> Result<OnlineManifest, String> {
     request_manifest(mirror).map_err(|error| error.to_string())
 }
 
-pub fn download_update(url: &str, version: &str) -> Result<PathBuf, String> {
+pub fn download_update(url: &str, version: &str) -> Result<(), String> {
     let version_is_safe = !version.is_empty()
         && version
             .bytes()
@@ -64,24 +69,161 @@ pub fn download_update(url: &str, version: &str) -> Result<PathBuf, String> {
     if body.len() < 2 || body.len() > 150 * 1024 * 1024 || body[..2] != *b"MZ" {
         return Err("下载内容不是有效的 Windows 程序".into());
     }
-    let current = std::env::current_exe().map_err(|error| error.to_string())?;
+    let current = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| format!("无法定位当前程序：{error}"))?;
+    let temporary = current.with_extension(format!("lvwan-{}.download", std::process::id()));
+    let mut staged = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("无法创建更新临时文件：{error}"))?;
+    let written = staged.write_all(&body).and_then(|()| staged.sync_all());
+    drop(staged);
+    let result = written
+        .map_err(|error| format!("保存更新文件失败：{error}"))
+        .and_then(|()| {
+            if toolbox_version(&temporary).as_deref() != Some(version) {
+                return Err("下载文件的产品或版本信息不匹配。".into());
+            }
+            replace_executable(&temporary, &current)
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn previous_executable(current: &Path) -> PathBuf {
+    current.with_extension("exe.lvwan-previous")
+}
+
+fn replace_executable(staged: &Path, current: &Path) -> Result<(), String> {
+    if fs::rename(staged, current).is_ok() {
+        return Ok(());
+    }
+    let previous = previous_executable(current);
+    match fs::symlink_metadata(&previous) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => return Err("上次更新的旧文件仍在，请完全退出并重新打开工具箱后再试。".into()),
+        Err(error) => return Err(format!("无法检查上次更新的旧文件：{error}")),
+    }
+    fs::rename(current, &previous).map_err(|error| format!("无法移开当前 EXE：{error}"))?;
+    match fs::rename(staged, current) {
+        Ok(()) => Ok(()),
+        Err(error) => match fs::rename(&previous, current) {
+            Ok(()) => Err(format!("无法替换 EXE，已恢复原文件：{error}")),
+            Err(rollback) => Err(format!(
+                "无法替换 EXE：{error}。恢复失败：{rollback}。旧文件仍在 {}。",
+                previous.display()
+            )),
+        },
+    }
+}
+
+pub fn cleanup_replacement_backup() {
+    if let Ok(current) = std::env::current_exe().and_then(|path| path.canonicalize()) {
+        let previous = previous_executable(&current);
+        if older_toolbox(&previous, env!("CARGO_PKG_VERSION")) {
+            let _ = fs::remove_file(previous);
+        }
+    }
+}
+
+pub fn old_executables() -> io::Result<Vec<PathBuf>> {
+    let current = std::env::current_exe()?.canonicalize()?;
     let folder = current
         .parent()
-        .ok_or_else(|| "无法定位当前程序目录".to_owned())?;
-    let destination = folder.join(format!("LvwanToolbox-v{version}.exe"));
-    if std::fs::canonicalize(&destination).ok() == std::fs::canonicalize(&current).ok() {
-        return Err("下载目标与当前运行程序相同，已取消覆盖".into());
+        .ok_or_else(|| io::Error::other("无法定位程序目录"))?;
+    let mut old = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if old_executable_in(&path, &current) {
+            old.push(path);
+        }
     }
-    let temporary = folder.join(format!("LvwanToolbox-v{version}.download"));
-    fs::write(&temporary, body).map_err(|error| format!("保存更新文件失败：{error}"))?;
-    if destination.exists() {
-        fs::remove_file(&destination).map_err(|error| format!("替换旧更新文件失败：{error}"))?;
+    old.sort();
+    Ok(old)
+}
+
+pub fn remove_old_executable(path: &Path) -> io::Result<()> {
+    let current = std::env::current_exe()?.canonicalize()?;
+    if path.parent() != current.parent() || !old_executable_in(path, &current) {
+        return Err(io::Error::other("文件已变化或不是可清理的旧版。"));
     }
-    if let Err(error) = fs::rename(&temporary, &destination) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("完成更新文件写入失败：{error}"));
+    fs::remove_file(path)
+}
+
+fn old_executable_in(path: &Path, current: &Path) -> bool {
+    if path == current {
+        return false;
     }
-    Ok(destination)
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(filename_version) = name
+        .strip_prefix("LvwanToolbox-v")
+        .or_else(|| name.strip_prefix("绿玩变异工具箱 v"))
+        .and_then(|name| name.strip_suffix(".exe"))
+    else {
+        return false;
+    };
+    filename_version.split('.').count() >= 2
+        && filename_version
+            .split('.')
+            .all(|part| part.parse::<u16>().is_ok())
+        && older_toolbox(path, env!("CARGO_PKG_VERSION"))
+}
+
+fn older_toolbox(path: &Path, current_version: &str) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.file_attributes() & 0x400 == 0)
+        && toolbox_version(path).is_some_and(|version| is_newer(current_version, &version))
+}
+
+fn toolbox_version(path: &Path) -> Option<String> {
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut ignored = 0;
+    let size = unsafe { GetFileVersionInfoSizeW(name.as_ptr(), &mut ignored) };
+    if size == 0 || size > 1024 * 1024 {
+        return None;
+    }
+    let mut bytes = vec![0u32; (size as usize).div_ceil(size_of::<u32>())];
+    let block = bytes.as_mut_ptr().cast();
+    if unsafe { GetFileVersionInfoW(name.as_ptr(), 0, size, block) } == 0 {
+        return None;
+    }
+    let query = |key: &str| {
+        let mut value = null_mut();
+        let mut len = 0;
+        let ok = unsafe { VerQueryValueW(block, wide(key).as_ptr(), &mut value, &mut len) };
+        (ok != 0 && !value.is_null()).then_some((value, len as usize))
+    };
+    let (translation, len) = query(r"\VarFileInfo\Translation")?;
+    if len < 4 {
+        return None;
+    }
+    let translation = unsafe { translation.cast::<[u16; 2]>().read_unaligned() };
+    let (product, len) = query(&format!(
+        r"\StringFileInfo\{:04x}{:04x}\ProductName",
+        translation[0], translation[1]
+    ))?;
+    let product =
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(product.cast::<u16>(), len) });
+    if !product.starts_with("绿玩变异工具箱 v") || !product.contains("Jiaozi") {
+        return None;
+    }
+    let (fixed, len) = query(r"\")?;
+    if len < size_of::<VS_FIXEDFILEINFO>() {
+        return None;
+    }
+    let fixed = unsafe { fixed.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+    Some(format!(
+        "{}.{}.{}",
+        fixed.dwFileVersionMS >> 16,
+        fixed.dwFileVersionMS & 0xffff,
+        fixed.dwFileVersionLS >> 16
+    ))
 }
 
 fn request_download(host: &str, path: &str) -> io::Result<Vec<u8>> {

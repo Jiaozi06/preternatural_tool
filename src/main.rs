@@ -182,7 +182,10 @@ struct App {
     update_receiver: Option<Receiver<Result<updates::OnlineManifest, String>>>,
     checking_startup_update: bool,
     startup_update_notice: Option<updates::OnlineManifest>,
-    download_receiver: Option<Receiver<Result<std::path::PathBuf, String>>>,
+    download_receiver: Option<Receiver<Result<(), String>>>,
+    update_installed: bool,
+    old_versions: Option<Vec<std::path::PathBuf>>,
+    cleanup_status: Option<String>,
     download_status: Option<String>,
     online_manifest: Option<updates::OnlineManifest>,
     update_status: Option<String>,
@@ -568,6 +571,9 @@ impl App {
             checking_startup_update: false,
             startup_update_notice: None,
             download_receiver: None,
+            update_installed: false,
+            old_versions: None,
+            cleanup_status: None,
             download_status: None,
             online_manifest: None,
             update_status: None,
@@ -889,7 +895,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     dismiss = ui.button("稍后").clicked();
-                    download = ui.button("下载并切换快捷方式").clicked();
+                    download = ui.button("下载并替换当前版本").clicked();
                 });
             });
         if download {
@@ -908,7 +914,7 @@ impl App {
     }
 
     fn download_update(&mut self, url: String, version: String) {
-        if self.download_receiver.is_some() {
+        if self.download_receiver.is_some() || self.update_installed {
             return;
         }
         self.download_status = Some(format!("正在下载 v{version}…"));
@@ -922,6 +928,69 @@ impl App {
         {
             self.download_receiver = None;
             self.download_status = Some(format!("启动下载失败：{error}"));
+        }
+    }
+
+    fn old_version_controls(&mut self, ui: &mut egui::Ui) {
+        if ui.button("检查旧版本").clicked() {
+            self.old_versions = None;
+            self.cleanup_status = None;
+            match updates::old_executables() {
+                Ok(paths) if paths.is_empty() => {
+                    self.cleanup_status = Some("当前目录没有可清理的旧版本。".into())
+                }
+                Ok(paths) => self.old_versions = Some(paths),
+                Err(error) => self.cleanup_status = Some(format!("检查旧版本失败：{error}")),
+            }
+        }
+        if let Some(paths) = &self.old_versions {
+            ui.label(format!("当前程序目录找到 {} 个旧版 EXE。", paths.len()));
+            egui::ScrollArea::vertical()
+                .id_salt("old-executables")
+                .max_height(110.0)
+                .show(ui, |ui| {
+                    for path in paths {
+                        ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+                    }
+                });
+            let (remove, cancel) = ui
+                .horizontal(|ui| {
+                    (
+                        ui.button("确认删除这些旧版").clicked(),
+                        ui.button("取消").clicked(),
+                    )
+                })
+                .inner;
+            if cancel {
+                self.old_versions = None;
+            } else if remove {
+                self.cleanup_status = Some(
+                    match std::env::current_exe()
+                        .and_then(|exe| shortcuts::set_desktop_shortcut_target(&exe))
+                    {
+                        Ok(()) => {
+                            let mut removed = 0;
+                            let mut failed = 0;
+                            for path in self.old_versions.take().unwrap_or_default() {
+                                if updates::remove_old_executable(&path).is_ok() {
+                                    removed += 1;
+                                } else {
+                                    failed += 1;
+                                }
+                            }
+                            if failed == 0 {
+                                format!("已删除 {removed} 个旧版。")
+                            } else {
+                                format!("已删除 {removed} 个旧版，{failed} 个未能删除。")
+                            }
+                        }
+                        Err(error) => format!("无法将桌面快捷方式指向当前入口：{error}"),
+                    },
+                );
+            }
+        }
+        if let Some(status) = &self.cleanup_status {
+            ui.label(status);
         }
     }
 
@@ -1681,14 +1750,16 @@ impl App {
                             manifest.download_url.clone()
                         };
                         let downloading = self.download_receiver.is_some();
-                        let label = if downloading {
+                        let label = if self.update_installed {
+                            "已替换，请重新打开"
+                        } else if downloading {
                             "正在下载…"
                         } else {
-                            "下载并切换快捷方式"
+                            "下载并替换当前版本"
                         };
                         if ui
                             .add_enabled(
-                                !downloading,
+                                !downloading && !self.update_installed,
                                 egui::Button::new(RichText::new(label).color(Color32::WHITE))
                                     .fill(ACCENT),
                             )
@@ -1704,6 +1775,8 @@ impl App {
                     ui.label(format!("• {entry}"));
                 }
             }
+            ui.add_space(8.0);
+            self.old_version_controls(ui);
         });
     }
 }
@@ -1818,17 +1891,10 @@ impl eframe::App for App {
         let confirming_hotkey = self.hotkey_conflict.is_some();
         if let Some(receiver) = &self.download_receiver {
             match receiver.try_recv() {
-                Ok(Ok(path)) => {
+                Ok(Ok(())) => {
+                    self.update_installed = true;
                     self.download_status =
-                        Some(match shortcuts::set_desktop_shortcut_target(&path) {
-                            Ok(()) => {
-                                format!(
-                                    "下载完成，桌面快捷方式已切换至 {}",
-                                    path.file_name().unwrap_or_default().to_string_lossy()
-                                )
-                            }
-                            Err(error) => format!("下载完成，但快捷方式更新失败：{error}"),
-                        });
+                        Some("当前 EXE 已替换。请完全退出工具箱，再从原入口打开新版。".into());
                     self.download_receiver = None;
                 }
                 Ok(Err(error)) => {
@@ -2492,6 +2558,7 @@ fn main() -> eframe::Result<()> {
     };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/toolbox.png"))
         .expect("embedded application icon must be a valid PNG");
+    updates::cleanup_replacement_backup();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("LvwanMutationToolbox")
