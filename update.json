@@ -1,9 +1,10 @@
 {
-  "version": "1.4.8",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.8",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.8/LvwanToolbox-v1.4.8.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.8/LvwanToolbox-v1.4.8.exe",
+  "version": "1.4.9",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.4.9",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.9/LvwanToolbox-v1.4.9.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.4.9/LvwanToolbox-v1.4.9.exe",
   "changelog": [
-    "配置导入仅应用延迟、冷却、槽位等功能参数，保留本机热键、开关状态、目标游戏和多开目录。"
+    "从本版起，应用内更新会替换当前 EXE，沿用原文件名。",
+    "设置页可检查同目录的旧版工具箱，识别中文和英文文件名，确认后删除。"
   ]
 }
