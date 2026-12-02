@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "game-macro"
-version = "1.5.9"
+version = "1.6.0"
 dependencies = [
  "eframe",
  "egui-phosphor",

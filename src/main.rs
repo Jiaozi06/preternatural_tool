@@ -216,6 +216,8 @@ struct App {
     download_receiver: Option<Receiver<Result<(), String>>>,
     update_installed: bool,
     old_versions: Option<Vec<std::path::PathBuf>>,
+    startup_cleanup_prompt: bool,
+    ignore_startup_cleanup: bool,
     cleanup_status: Option<String>,
     download_status: Option<String>,
     online_manifest: Option<updates::OnlineManifest>,
@@ -352,6 +354,8 @@ struct ConfigBackup {
 struct SavedSettings {
     #[serde(default)]
     auto_start_hotkeys: bool,
+    #[serde(default)]
+    ignore_startup_cleanup: bool,
     pickup: u32,
     #[serde(default = "enabled_by_default")]
     pickup_enabled: bool,
@@ -631,6 +635,8 @@ impl App {
             download_receiver: None,
             update_installed: false,
             old_versions: None,
+            startup_cleanup_prompt: false,
+            ignore_startup_cleanup: false,
             cleanup_status: None,
             download_status: None,
             online_manifest: None,
@@ -775,6 +781,7 @@ impl App {
     fn apply_settings(&mut self, saved: SavedSettings) {
         self.apply_feature_parameters(&saved);
         self.auto_start_hotkeys = saved.auto_start_hotkeys;
+        self.ignore_startup_cleanup = saved.ignore_startup_cleanup;
         self.pickup = restore_binding(saved.pickup, Binding::new(b'G' as u32, "G"), &[], false);
         self.spear = restore_binding(
             saved.spear,
@@ -995,28 +1002,86 @@ impl App {
         }
     }
 
-    fn old_version_controls(&mut self, ui: &mut egui::Ui) {
-        if ui.button("检查旧版本").clicked() {
-            self.old_versions = None;
-            self.cleanup_status = None;
-            match updates::old_executables() {
-                Ok(paths) if paths.is_empty() => {
+    fn scan_old_versions(&mut self, starting_up: bool) {
+        self.old_versions = None;
+        self.cleanup_status = None;
+        match updates::old_executables() {
+            Ok(paths) if paths.is_empty() => {
+                if !starting_up {
                     self.cleanup_status = Some("当前目录没有可清理的旧版本。".into())
                 }
-                Ok(paths) => self.old_versions = Some(paths),
-                Err(error) => self.cleanup_status = Some(format!("检查旧版本失败：{error}")),
             }
+            Ok(paths) => {
+                self.old_versions = Some(paths);
+                self.startup_cleanup_prompt = starting_up;
+            }
+            Err(error) => self.cleanup_status = Some(format!("检查旧版本失败：{error}")),
+        }
+    }
+
+    fn show_startup_cleanup(&mut self, ctx: &egui::Context) {
+        let mut remove = false;
+        let mut dismiss = false;
+        egui::Window::new("发现旧版本")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .default_width(340.0)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                if let Some(paths) = &self.old_versions {
+                    show_old_version_list(ui, paths);
+                    ui.add_space(8.0);
+                    ui.checkbox(&mut self.ignore_startup_cleanup, "以后不再提示");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        dismiss = ui.button("保留旧版").clicked();
+                        remove = ui.button("删除列出的旧版").clicked();
+                    });
+                } else {
+                    if let Some(status) = &self.cleanup_status {
+                        ui.label(status);
+                    }
+                    dismiss = ui.button("确定").clicked();
+                }
+            });
+        if dismiss || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.old_versions = None;
+            self.startup_cleanup_prompt = false;
+        } else if remove {
+            self.remove_listed_old_versions();
+        }
+    }
+
+    fn remove_listed_old_versions(&mut self) {
+        let Some(paths) = self.old_versions.take() else {
+            return;
+        };
+        if let Err(error) =
+            std::env::current_exe().and_then(|exe| shortcuts::set_desktop_shortcut_target(&exe))
+        {
+            self.cleanup_status = Some(format!("无法将桌面快捷方式指向当前入口：{error}"));
+            return;
+        }
+        let removed = paths
+            .iter()
+            .filter(|path| updates::remove_old_executable(path).is_ok())
+            .count();
+        let failed = paths.len() - removed;
+        self.cleanup_status = Some(if failed == 0 {
+            format!("已删除 {removed} 个旧版。")
+        } else {
+            format!("已删除 {removed} 个旧版，{failed} 个未能删除。")
+        });
+    }
+
+    fn old_version_controls(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.ignore_startup_cleanup, "忽略启动时的旧版清理提示");
+        if ui.button("检查旧版本").clicked() {
+            self.scan_old_versions(false);
         }
         if let Some(paths) = &self.old_versions {
-            ui.label(format!("当前程序目录找到 {} 个旧版 EXE。", paths.len()));
-            egui::ScrollArea::vertical()
-                .id_salt("old-executables")
-                .max_height(110.0)
-                .show(ui, |ui| {
-                    for path in paths {
-                        ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                    }
-                });
+            show_old_version_list(ui, paths);
             let (remove, cancel) = ui
                 .horizontal(|ui| {
                     (
@@ -1028,29 +1093,7 @@ impl App {
             if cancel {
                 self.old_versions = None;
             } else if remove {
-                self.cleanup_status = Some(
-                    match std::env::current_exe()
-                        .and_then(|exe| shortcuts::set_desktop_shortcut_target(&exe))
-                    {
-                        Ok(()) => {
-                            let mut removed = 0;
-                            let mut failed = 0;
-                            for path in self.old_versions.take().unwrap_or_default() {
-                                if updates::remove_old_executable(&path).is_ok() {
-                                    removed += 1;
-                                } else {
-                                    failed += 1;
-                                }
-                            }
-                            if failed == 0 {
-                                format!("已删除 {removed} 个旧版。")
-                            } else {
-                                format!("已删除 {removed} 个旧版，{failed} 个未能删除。")
-                            }
-                        }
-                        Err(error) => format!("无法将桌面快捷方式指向当前入口：{error}"),
-                    },
-                );
+                self.remove_listed_old_versions();
             }
         }
         if let Some(status) = &self.cleanup_status {
@@ -1971,6 +2014,7 @@ impl App {
     fn saved_settings(&self) -> SavedSettings {
         SavedSettings {
             auto_start_hotkeys: self.auto_start_hotkeys,
+            ignore_startup_cleanup: self.ignore_startup_cleanup,
             pickup: self.pickup.code,
             pickup_enabled: self.pickup_enabled,
             f_repeat_enabled: self.f_repeat_enabled,
@@ -2034,6 +2078,18 @@ impl App {
             overlay_opacity: self.overlay_opacity,
         }
     }
+}
+
+fn show_old_version_list(ui: &mut egui::Ui, paths: &[std::path::PathBuf]) {
+    ui.label(format!("当前程序目录找到 {} 个旧版 EXE。", paths.len()));
+    egui::ScrollArea::vertical()
+        .id_salt("old-executables")
+        .max_height(110.0)
+        .show(ui, |ui| {
+            for path in paths {
+                ui.label(path.file_name().unwrap_or_default().to_string_lossy());
+            }
+        });
 }
 
 fn window_controls(ui: &mut egui::Ui, enabled: bool) {
@@ -2179,8 +2235,10 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
-        let update_prompt = !confirming_hotkey && self.startup_update_notice.is_some();
-        let modal_open = confirming_hotkey || update_prompt;
+        let cleanup_prompt = !confirming_hotkey && self.startup_cleanup_prompt;
+        let update_prompt =
+            !confirming_hotkey && !cleanup_prompt && self.startup_update_notice.is_some();
+        let modal_open = confirming_hotkey || cleanup_prompt || update_prompt;
         egui::TopBottomPanel::bottom("controls")
             .frame(
                 egui::Frame::none()
@@ -2410,7 +2468,9 @@ impl eframe::App for App {
                     });
             });
         self.show_hotkey_conflict(ctx);
-        if update_prompt {
+        if cleanup_prompt {
+            self.show_startup_cleanup(ctx);
+        } else if update_prompt {
             self.show_startup_update(ctx);
         }
         if let Some(worker) = &self.worker {
@@ -2793,6 +2853,7 @@ mod tests {
     fn saves_and_restores_macro_configuration() {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx);
+        app.ignore_startup_cleanup = true;
         app.pickup = Binding::mouse(egui::PointerButton::Extra2);
         app.spear = Binding::from_code(0x77).unwrap();
         app.attack = Binding::mouse(egui::PointerButton::Secondary);
@@ -2842,6 +2903,7 @@ mod tests {
         eframe::App::save(&mut app, &mut storage);
         let mut reopened = App::new(&ctx);
         reopened.restore(&storage);
+        assert!(reopened.ignore_startup_cleanup);
         assert_eq!(reopened.pickup.label, "鼠标侧键 2");
         assert_eq!(reopened.spear.label, "F8");
         assert_eq!(reopened.attack.label, "鼠标右键");
@@ -3041,6 +3103,9 @@ fn main() -> eframe::Result<()> {
             }
             if app.auto_start_hotkeys {
                 app.start();
+            }
+            if !app.ignore_startup_cleanup {
+                app.scan_old_versions(true);
             }
             app.check_startup_update();
             Ok(Box::new(app))
