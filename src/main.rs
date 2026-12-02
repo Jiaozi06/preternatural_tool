@@ -13,6 +13,7 @@ mod whip;
 mod windows;
 
 use eframe::egui::{self, Color32, RichText, Stroke};
+use egui_phosphor::regular as icons;
 use flight::{DEFAULT_JET_DELAY_MS, DEFAULT_SIDE_MS};
 use macros::{
     keyboard_key, Settings, DEFAULT_DELAYS, DEFAULT_PICKUP_INTERVAL_MS, DEFAULT_SWITCH_COOLDOWN_MS,
@@ -30,10 +31,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
 };
 
-const ACCENT: Color32 = Color32::from_rgb(0, 95, 184);
-const WINDOW_TITLE: &str = concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©️Jiaozi");
+const ACCENT: Color32 = Color32::from_rgb(103, 224, 189);
+const ACCENT_TEXT: Color32 = Color32::from_rgb(12, 30, 26);
+const BACKGROUND: Color32 = Color32::from_rgb(24, 28, 35);
+const EDITOR_BACKGROUND: Color32 = Color32::from_rgb(28, 33, 41);
+const SIDEBAR: Color32 = Color32::from_rgb(17, 21, 28);
+const SURFACE: Color32 = Color32::from_rgb(34, 39, 49);
+const CONTROL: Color32 = Color32::from_rgb(43, 50, 63);
+const BORDER: Color32 = Color32::from_rgb(57, 65, 81);
+const TEXT: Color32 = Color32::from_rgb(238, 242, 250);
+const WINDOW_TITLE: &str = concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi");
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const MUTED: Color32 = Color32::from_rgb(82, 86, 94);
+const MUTED: Color32 = Color32::from_rgb(165, 176, 195);
 const FIELD_WIDTH: f32 = 136.0;
 const FIELD_HEIGHT: f32 = 28.0;
 const WINDOW_FIELD_WIDTH: f32 = 246.0;
@@ -74,7 +83,11 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(settings: Settings, mask: usize) -> std::io::Result<Self> {
+    fn start(
+        settings: Settings,
+        mask: usize,
+        power_epoch: Arc<AtomicUsize>,
+    ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let enabled = Arc::new(AtomicUsize::new(mask));
@@ -85,17 +98,33 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("hotkeys".into())
             .spawn(move || {
-                let result = macros::run(
-                    settings,
-                    &worker_stop,
-                    &worker_enabled,
-                    &worker_cooldown,
-                    || {
-                        let _ = sender.send(WorkerEvent::Ready);
-                    },
-                );
-                if let Err(error) = result {
-                    let _ = sender.send(WorkerEvent::Failed(error.to_string()));
+                while !worker_stop.load(Ordering::Relaxed) {
+                    let epoch = power_epoch.load(Ordering::Relaxed);
+                    if epoch & 1 != 0 {
+                        thread::sleep(Duration::from_millis(25));
+                        continue;
+                    }
+                    let should_stop = || {
+                        worker_stop.load(Ordering::Relaxed)
+                            || power_epoch.load(Ordering::Relaxed) != epoch
+                    };
+                    let result = macros::run(
+                        &settings,
+                        should_stop,
+                        &worker_enabled,
+                        &worker_cooldown,
+                        || {
+                            let _ = sender.send(WorkerEvent::Ready);
+                        },
+                    );
+                    worker_cooldown.store(0, Ordering::Relaxed);
+                    if power_epoch.load(Ordering::Relaxed) != epoch {
+                        continue;
+                    }
+                    if let Err(error) = result {
+                        let _ = sender.send(WorkerEvent::Failed(error.to_string()));
+                    }
+                    break;
                 }
             })?;
         Ok(Self {
@@ -118,6 +147,7 @@ impl Drop for Worker {
 }
 
 struct App {
+    brand_icon: Option<egui::TextureHandle>,
     multi_instance: multi_instance::Manager,
     pickup: Binding,
     pickup_enabled: bool,
@@ -175,6 +205,7 @@ struct App {
     worker: Option<Worker>,
     auto_start_hotkeys: bool,
     tray: Option<tray::Tray>,
+    power_epoch: Arc<AtomicUsize>,
     overlay: Option<overlay::Overlay>,
     overlay_enabled: bool,
     overlay_opacity: u8,
@@ -197,11 +228,36 @@ struct App {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Home,
     MultiInstance,
     Pickup,
     Battle,
     Flight,
     Settings,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Home => "首页",
+            Self::Pickup => "拾取",
+            Self::Battle => "战斗",
+            Self::Flight => "飞行",
+            Self::MultiInstance => "多开",
+            Self::Settings => "设置",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Home => icons::HOUSE,
+            Self::Pickup => icons::HAND_GRABBING,
+            Self::Battle => icons::SWORD,
+            Self::Flight => icons::AIRPLANE,
+            Self::MultiInstance => icons::BROWSERS,
+            Self::Settings => icons::GEAR,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -555,7 +611,8 @@ impl App {
             revolver_slot: no_slow.slot,
             whip_no_slow_charge_ms: no_slow.charge_ms,
             revolver_wait_ms: no_slow.revolver_wait_ms,
-            page: Page::Pickup,
+            page: Page::Home,
+            brand_icon: None,
             target_path: String::new(),
             target_title: String::new(),
             running_apps: Vec::new(),
@@ -563,6 +620,7 @@ impl App {
             worker: None,
             auto_start_hotkeys: false,
             tray: None,
+            power_epoch: Arc::new(AtomicUsize::new(0)),
             overlay: None,
             overlay_enabled: true,
             overlay_opacity: default_overlay_opacity(),
@@ -664,9 +722,6 @@ impl App {
     }
 
     fn restore(&mut self, storage: &dyn eframe::Storage) {
-        if let Some(directory) = eframe::get_value(storage, "multi-instance-directory") {
-            self.multi_instance.directory = directory;
-        }
         let Some(saved) = eframe::get_value::<SavedSettings>(storage, SETTINGS_KEY) else {
             return;
         };
@@ -840,15 +895,24 @@ impl App {
             return;
         }
         let result = self.settings().map_err(str::to_owned).and_then(|settings| {
-            Worker::start(settings, self.enabled_mask()).map_err(|error| error.to_string())
+            Worker::start(settings, self.enabled_mask(), Arc::clone(&self.power_epoch))
+                .map_err(|error| error.to_string())
         });
         match result {
-            Ok(worker) => self.worker = Some(worker),
+            Ok(worker) => {
+                if let Some(tray) = &self.tray {
+                    tray.set_worker_stop(Some(Arc::clone(&worker.stop)));
+                }
+                self.worker = Some(worker);
+            }
             Err(error) => self.error = Some(error),
         }
     }
 
     fn stop(&mut self) {
+        if let Some(tray) = &self.tray {
+            tray.set_worker_stop(None);
+        }
         self.worker = None;
         self.running = false;
     }
@@ -1176,7 +1240,7 @@ impl App {
         };
         let button = if listening {
             egui::Button::new(RichText::new("请按键 · Esc 取消").color(ACCENT))
-                .fill(Color32::from_rgb(233, 243, 254))
+                .fill(Color32::from_rgb(38, 67, 66))
                 .stroke(Stroke::new(1.0_f32, ACCENT))
         } else {
             egui::Button::new(label)
@@ -1199,7 +1263,7 @@ impl App {
 
     fn battle_settings(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            feature_header(ui, "长枪瞬切", &mut self.spear_enabled);
+            feature_header(ui, icons::CROSSHAIR, "长枪瞬切", &mut self.spear_enabled);
             if !self.spear_enabled {
                 return;
             }
@@ -1252,7 +1316,7 @@ impl App {
         });
         ui.add_space(12.0);
         card(ui, |ui| {
-            feature_header(ui, "双鞭", &mut self.whip_enabled);
+            feature_header(ui, icons::STACK, "双鞭", &mut self.whip_enabled);
             if !self.whip_enabled {
                 return;
             }
@@ -1297,7 +1361,12 @@ impl App {
 
     fn whip_no_slow_settings(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            feature_header(ui, "卡鞭子无减速", &mut self.whip_no_slow_enabled);
+            feature_header(
+                ui,
+                icons::SPEEDOMETER,
+                "卡鞭子无减速",
+                &mut self.whip_no_slow_enabled,
+            );
             if !self.whip_no_slow_enabled {
                 return;
             }
@@ -1336,7 +1405,12 @@ impl App {
 
     fn whip_switch_settings(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            feature_header(ui, "鞭子瞬切", &mut self.whip_switch_enabled);
+            feature_header(
+                ui,
+                icons::ARROW_U_UP_LEFT,
+                "鞭子瞬切",
+                &mut self.whip_switch_enabled,
+            );
             if !self.whip_switch_enabled {
                 return;
             }
@@ -1386,7 +1460,7 @@ impl App {
 
     fn flight_settings(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            feature_header(ui, "快速飞", &mut self.quick_enabled);
+            feature_header(ui, icons::ROCKET_LAUNCH, "快速飞", &mut self.quick_enabled);
             if !self.quick_enabled {
                 return;
             }
@@ -1455,7 +1529,12 @@ impl App {
         });
         ui.add_space(12.0);
         card(ui, |ui| {
-            feature_header(ui, "左右飞", &mut self.side_enabled);
+            feature_header(
+                ui,
+                icons::ARROWS_LEFT_RIGHT,
+                "左右飞",
+                &mut self.side_enabled,
+            );
             if !self.side_enabled {
                 return;
             }
@@ -1495,7 +1574,12 @@ impl App {
         });
         ui.add_space(12.0);
         card(ui, |ui| {
-            feature_header(ui, "转圈圈", &mut self.spin_enabled);
+            feature_header(
+                ui,
+                icons::ARROWS_CLOCKWISE,
+                "转圈圈",
+                &mut self.spin_enabled,
+            );
             if !self.spin_enabled {
                 return;
             }
@@ -1528,7 +1612,9 @@ impl App {
                     let backup = ConfigBackup {
                         format_version: CONFIG_FORMAT_VERSION,
                         settings: self.saved_settings(),
-                        multi_instance_directory: self.multi_instance.directory.clone(),
+                        multi_instance_directory: multi_instance::game_directory(&self.target_path)
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
                     };
                     self.config_status = Some(match serde_json::to_string_pretty(&backup) {
                         Ok(json) => {
@@ -1591,6 +1677,61 @@ impl App {
             if let Some(status) = &self.config_status {
                 ui.label(status);
             }
+        });
+    }
+
+    fn home_page(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::none()
+            .fill(Color32::from_rgb(25, 47, 51))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(57, 96, 96)))
+            .rounding(14.0)
+            .inner_margin(22.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("绿玩变异工具箱").size(28.0).strong());
+                        ui.add_space(4.0);
+                        ui.colored_label(MUTED, "超自然行动组 · 热键与多开");
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(icon) = &self.brand_icon {
+                            ui.image((icon.id(), egui::Vec2::splat(70.0)));
+                        }
+                    });
+                });
+            });
+        ui.add_space(14.0);
+        card(ui, |ui| {
+            row(ui, RichText::new("目标游戏").strong(), |ui| {
+                if ui
+                    .add_sized(field_size(), egui::Button::new("打开设置"))
+                    .clicked()
+                {
+                    self.page = Page::Settings;
+                }
+            });
+            let target = if self.target_title.is_empty() {
+                if self.target_path.is_empty() {
+                    "请选择游戏窗口，热键将在所选窗口前台时生效。"
+                } else {
+                    self.target_path.as_str()
+                }
+            } else {
+                self.target_title.as_str()
+            };
+            ui.colored_label(MUTED, target);
+        });
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            row(ui, RichText::new("多开").strong(), |ui| {
+                if ui
+                    .add_sized(field_size(), egui::Button::new("管理实例"))
+                    .clicked()
+                {
+                    self.page = Page::MultiInstance;
+                }
+            });
+            ui.colored_label(MUTED, "创建和管理共用游戏 Data 的实例。");
         });
     }
 
@@ -1677,7 +1818,7 @@ impl App {
         });
         ui.add_space(12.0);
         card(ui, |ui| {
-            feature_header(ui, "功能悬浮窗", &mut self.overlay_enabled);
+            feature_header(ui, icons::MONITOR, "功能悬浮窗", &mut self.overlay_enabled);
             ui.colored_label(MUTED, "启动热键后，在所选应用的屏幕左下侧显示功能状态。");
             row(ui, "不透明度", |ui| {
                 ui.add_sized(
@@ -1689,14 +1830,37 @@ impl App {
         });
         ui.add_space(12.0);
         card(ui, |ui| {
-            feature_header(ui, "启动软件时自动开启热键", &mut self.auto_start_hotkeys);
+            feature_header(
+                ui,
+                icons::LIGHTNING,
+                "启动软件时自动开启热键",
+                &mut self.auto_start_hotkeys,
+            );
         });
         ui.add_space(12.0);
         self.config_backup_card(ui);
         ui.add_space(12.0);
         card(ui, |ui| {
             row(ui, RichText::new("交流群").size(19.0).strong(), |ui| {
-                ui.hyperlink_to("☁️云朵收容所", "https://qm.qq.com/q/4zfRCMtFWM");
+                let mut label = egui::text::LayoutJob::default();
+                label.append(
+                    icons::CLOUD,
+                    0.0,
+                    egui::TextFormat::simple(icon_font(14.0), ACCENT),
+                );
+                label.append(
+                    "云朵收容所",
+                    7.0,
+                    egui::TextFormat::simple(egui::FontId::proportional(14.0), TEXT),
+                );
+                if ui
+                    .add_sized(field_size(), egui::Button::new(label))
+                    .on_hover_text("打开 QQ 群邀请")
+                    .clicked()
+                {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab("https://qm.qq.com/q/4zfRCMtFWM"));
+                }
             });
         });
         ui.add_space(12.0);
@@ -1760,7 +1924,7 @@ impl App {
                         if ui
                             .add_enabled(
                                 !downloading && !self.update_installed,
-                                egui::Button::new(RichText::new(label).color(Color32::WHITE))
+                                egui::Button::new(RichText::new(label).color(ACCENT_TEXT))
                                     .fill(ACCENT),
                             )
                             .clicked()
@@ -1872,13 +2036,59 @@ impl App {
     }
 }
 
+fn window_controls(ui: &mut egui::Ui, enabled: bool) {
+    let ctx = ui.ctx().clone();
+    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let close_hover = Color32::from_rgb(178, 50, 60);
+        if title_bar_button(ui, icons::X, "退出工具箱", close_hover) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.request_repaint();
+        }
+        let (icon, label) = if maximized {
+            (icons::COPY, "还原窗口")
+        } else {
+            (icons::SQUARE, "最大化")
+        };
+        if title_bar_button(ui, icon, label, SURFACE) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        if title_bar_button(ui, icons::MINUS, "最小化到任务栏", SURFACE) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    });
+}
+
+fn handle_window_drag(response: egui::Response) {
+    let ctx = &response.ctx;
+    if response.double_clicked_by(egui::PointerButton::Primary) {
+        let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    } else if response.drag_started_by(egui::PointerButton::Primary) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
+fn title_bar_button(ui: &mut egui::Ui, icon: &str, label: &str, hover: Color32) -> bool {
+    ui.scope(|ui| {
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_stroke = Stroke::NONE;
+        widgets.hovered.weak_bg_fill = hover;
+        widgets.active.weak_bg_fill = hover.gamma_multiply(0.8);
+        ui.add_sized(
+            [44.0, 34.0],
+            egui::Button::new(RichText::new(icon).font(icon_font(16.0)).color(TEXT)),
+        )
+        .on_hover_text(label)
+        .clicked()
+    })
+    .inner
+}
+
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(
-            storage,
-            "multi-instance-directory",
-            &self.multi_instance.directory,
-        );
         eframe::set_value(storage, SETTINGS_KEY, &self.saved_settings());
     }
 
@@ -1887,6 +2097,21 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self
+            .tray
+            .as_ref()
+            .is_some_and(tray::Tray::take_stop_request)
+        {
+            self.stop();
+        }
+        if self
+            .tray
+            .as_ref()
+            .is_some_and(tray::Tray::take_update_request)
+        {
+            self.page = Page::Settings;
+            self.fetch_online_manifest();
+        }
         let consumed_click = self.capture_hotkey(ctx);
         let confirming_hotkey = self.hotkey_conflict.is_some();
         if let Some(receiver) = &self.download_receiver {
@@ -1959,12 +2184,13 @@ impl eframe::App for App {
         egui::TopBottomPanel::bottom("controls")
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::WHITE)
-                    .inner_margin(egui::Margin::symmetric(24.0, 14.0)),
+                    .fill(SIDEBAR)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(egui::Margin::symmetric(24.0, 12.0)),
             )
             .show(ctx, |ui| {
                 if let Some(error) = &self.error {
-                    ui.colored_label(Color32::from_rgb(172, 36, 36), error);
+                    ui.colored_label(Color32::from_rgb(255, 144, 153), error);
                     ui.add_space(6.0);
                 }
                 ui.horizontal(|ui| {
@@ -1980,7 +2206,7 @@ impl eframe::App for App {
                     let (dot, _) =
                         ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
                     let color = if self.running && self.enabled_mask() != 0 {
-                        Color32::from_rgb(16, 124, 65)
+                        ACCENT
                     } else {
                         MUTED
                     };
@@ -1993,7 +2219,7 @@ impl eframe::App for App {
                         } else {
                             "启动热键"
                         };
-                        let action = egui::Button::new(RichText::new(label).color(Color32::WHITE))
+                        let action = egui::Button::new(RichText::new(label).color(ACCENT_TEXT))
                             .fill(ACCENT)
                             .min_size(egui::vec2(106.0, 34.0));
                         if ui
@@ -2010,78 +2236,177 @@ impl eframe::App for App {
                 });
             });
 
+        egui::SidePanel::left("navigation")
+            .exact_width(150.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(SIDEBAR)
+                    .inner_margin(egui::Margin {
+                        left: 12.0,
+                        right: 12.0,
+                        top: 10.0,
+                        bottom: 20.0,
+                    }),
+            )
+            .show(ctx, |ui| {
+                if modal_open || consumed_click {
+                    ui.disable();
+                }
+                let brand = ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 40.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(icon) = &self.brand_icon {
+                            ui.image((icon.id(), egui::Vec2::splat(24.0)));
+                        }
+                        ui.label(RichText::new("绿玩变异工具箱").size(13.0).strong());
+                    },
+                );
+                handle_window_drag(brand.response.interact(egui::Sense::click_and_drag()));
+                ui.add_space(14.0);
+                for page in [
+                    Page::Home,
+                    Page::Pickup,
+                    Page::Battle,
+                    Page::Flight,
+                    Page::MultiInstance,
+                ] {
+                    navigation_item(ui, &mut self.page, page);
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.colored_label(MUTED, format!("v{CURRENT_VERSION} · ©Jiaozi"));
+                    ui.add_space(8.0);
+                    navigation_item(ui, &mut self.page, Page::Settings);
+                });
+            });
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(243, 245, 249))
-                    .inner_margin(24.0),
+                    .fill(BACKGROUND)
+                    .inner_margin(egui::Margin {
+                        left: 24.0,
+                        right: 24.0,
+                        top: 10.0,
+                        bottom: 24.0,
+                    }),
             )
             .show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 40.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let heading = ui.heading(RichText::new(self.page.title()).size(26.0));
+                        if !consumed_click {
+                            handle_window_drag(heading.interact(egui::Sense::click_and_drag()));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            window_controls(ui, !consumed_click);
+                            ui.add_space(8.0);
+                            if let Some(tray) = &self.tray {
+                                if ui
+                                    .add_enabled(
+                                        !consumed_click && !modal_open,
+                                        egui::Button::new("收起到托盘"),
+                                    )
+                                    .clicked()
+                                    && !tray.hide()
+                                {
+                                    self.error = Some("暂时无法在系统托盘显示图标。".into());
+                                }
+                            }
+                            let (_, drag) = ui.allocate_exact_size(
+                                ui.available_size(),
+                                egui::Sense::click_and_drag(),
+                            );
+                            if !consumed_click {
+                                handle_window_drag(drag);
+                            }
+                        });
+                    },
+                );
                 if modal_open {
                     ui.disable();
                 }
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false; 2])
+                ui.add_space(12.0);
+                egui::Frame::none()
+                    .fill(EDITOR_BACKGROUND)
+                    .stroke(Stroke::new(1.0_f32, CONTROL))
+                    .rounding(12.0)
+                    .inner_margin(12.0)
                     .show(ui, |ui| {
-                        ui.label(RichText::new("宏设置").size(28.0).strong());
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.page, Page::Pickup, "拾取");
-                            ui.selectable_value(&mut self.page, Page::Battle, "战斗");
-                            ui.selectable_value(&mut self.page, Page::Flight, "飞行");
-                            ui.selectable_value(&mut self.page, Page::MultiInstance, "多开");
-                            ui.selectable_value(&mut self.page, Page::Settings, "设置");
-                        });
-                        ui.add_space(8.0);
-                        ui.add_enabled_ui(!consumed_click, |ui| {
-                            match self.page {
-                                Page::Flight => return self.flight_settings(ui),
-                                Page::Settings => return self.settings_page(ui),
-                                Page::MultiInstance => return self.multi_instance.show(ui),
-                                Page::Battle => {
-                                    self.battle_settings(ui);
-                                    ui.add_space(12.0);
-                                    self.whip_switch_settings(ui);
-                                    ui.add_space(12.0);
-                                    self.whip_no_slow_settings(ui);
-                                    return;
-                                }
-                                Page::Pickup => {}
-                            }
-                            card(ui, |ui| {
-                                feature_header(ui, "快捷拾取", &mut self.pickup_enabled);
-                                if !self.pickup_enabled {
-                                    return;
-                                }
-                                ui.label(
-                                    RichText::new("按住拾取热键，连续发送滚轮下与 F。")
-                                        .color(MUTED),
-                                );
-                                ui.add_space(4.0);
-                                ui.add_enabled_ui(self.worker.is_none(), |ui| {
-                                    row(ui, "拾取热键", |ui| {
-                                        self.hotkey_button(ui, HotkeyField::Pickup)
-                                    });
-                                    row(ui, "拾取连发间隔", |ui| {
-                                        ui.add_sized(
-                                            field_size(),
-                                            egui::DragValue::new(&mut self.pickup_interval_ms)
-                                                .suffix(" ms")
-                                                .range(1..=u32::MAX),
+                        egui::ScrollArea::vertical()
+                            .id_salt(self.page.title())
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                ui.add_enabled_ui(!consumed_click, |ui| {
+                                    match self.page {
+                                        Page::Home => return self.home_page(ui),
+                                        Page::Flight => return self.flight_settings(ui),
+                                        Page::Settings => return self.settings_page(ui),
+                                        Page::MultiInstance => {
+                                            return self.multi_instance.show(ui, &self.target_path)
+                                        }
+                                        Page::Battle => {
+                                            self.battle_settings(ui);
+                                            ui.add_space(12.0);
+                                            self.whip_switch_settings(ui);
+                                            ui.add_space(12.0);
+                                            self.whip_no_slow_settings(ui);
+                                            return;
+                                        }
+                                        Page::Pickup => {}
+                                    }
+                                    card(ui, |ui| {
+                                        feature_header(
+                                            ui,
+                                            icons::HAND_GRABBING,
+                                            "快捷拾取",
+                                            &mut self.pickup_enabled,
                                         );
+                                        if !self.pickup_enabled {
+                                            return;
+                                        }
+                                        ui.label(
+                                            RichText::new("按住拾取热键，连续发送滚轮下与 F。")
+                                                .color(MUTED),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.add_enabled_ui(self.worker.is_none(), |ui| {
+                                            row(ui, "拾取热键", |ui| {
+                                                self.hotkey_button(ui, HotkeyField::Pickup)
+                                            });
+                                            row(ui, "拾取连发间隔", |ui| {
+                                                ui.add_sized(
+                                                    field_size(),
+                                                    egui::DragValue::new(
+                                                        &mut self.pickup_interval_ms,
+                                                    )
+                                                    .suffix(" ms")
+                                                    .range(1..=u32::MAX),
+                                                );
+                                            });
+                                        });
+                                    });
+                                    ui.add_space(12.0);
+                                    card(ui, |ui| {
+                                        feature_header(
+                                            ui,
+                                            icons::KEYBOARD,
+                                            "长按 F 连点",
+                                            &mut self.f_repeat_enabled,
+                                        );
+                                        if self.f_repeat_enabled {
+                                            ui.colored_label(
+                                                MUTED,
+                                                "单击 F 照常，按住 250 ms 后开始连点。",
+                                            );
+                                        }
                                     });
                                 });
                             });
-                            ui.add_space(12.0);
-                            card(ui, |ui| {
-                                feature_header(ui, "长按 F 连点", &mut self.f_repeat_enabled);
-                                if self.f_repeat_enabled {
-                                    ui.colored_label(
-                                        MUTED,
-                                        "单击 F 照常，按住 250 ms 后开始连点。",
-                                    );
-                                }
-                            });
-                        });
                     });
             });
         self.show_hotkey_conflict(ctx);
@@ -2103,23 +2428,92 @@ impl eframe::App for App {
     }
 }
 
+fn navigation_item(ui: &mut egui::Ui, current: &mut Page, page: Page) {
+    let selected = *current == page;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            page.title(),
+        )
+    });
+    if selected || response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            if selected {
+                Color32::from_rgb(32, 61, 60)
+            } else {
+                CONTROL
+            },
+        );
+    }
+    if selected {
+        let indicator = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 4.0, rect.center().y),
+            egui::vec2(3.0, 16.0),
+        );
+        ui.painter().rect_filled(indicator, 2.0, ACCENT);
+    }
+    let color = if selected {
+        ACCENT
+    } else if ui.is_enabled() {
+        TEXT
+    } else {
+        MUTED
+    };
+    ui.painter().text(
+        rect.left_center() + egui::vec2(23.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        page.icon(),
+        icon_font(17.0),
+        color,
+    );
+    ui.painter().text(
+        rect.left_center() + egui::vec2(42.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        page.title(),
+        egui::FontId::proportional(15.0),
+        color,
+    );
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(rect.shrink(1.0), 8.0, Stroke::new(1.0_f32, ACCENT));
+    }
+    if response.clicked() {
+        *current = page;
+    }
+}
+
 fn setup_style(ctx: &egui::Context) {
     let mut style = egui::Style {
-        visuals: egui::Visuals::light(),
+        visuals: egui::Visuals::dark(),
         ..Default::default()
     };
-    style.spacing.item_spacing = egui::vec2(8.0, 4.0);
+    style.spacing.item_spacing = egui::vec2(10.0, 6.0);
     style.spacing.interact_size.y = FIELD_HEIGHT;
     style.spacing.button_padding = egui::vec2(10.0, 4.0);
-    style.visuals.extreme_bg_color = Color32::from_rgb(246, 248, 252);
+    style.visuals.panel_fill = BACKGROUND;
+    style.visuals.window_fill = SURFACE;
+    style.visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    style.visuals.extreme_bg_color = SIDEBAR;
+    style.visuals.faint_bg_color = SURFACE;
+    style.visuals.hyperlink_color = ACCENT;
     let widgets = &mut style.visuals.widgets;
-    widgets.inactive.bg_fill = Color32::from_rgb(247, 249, 253);
+    widgets.noninteractive.fg_stroke.color = TEXT;
+    widgets.inactive.fg_stroke.color = TEXT;
+    widgets.hovered.fg_stroke.color = TEXT;
+    widgets.active.fg_stroke.color = TEXT;
+    widgets.inactive.bg_fill = CONTROL;
     widgets.inactive.weak_bg_fill = widgets.inactive.bg_fill;
-    widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(215, 224, 235));
-    widgets.hovered.bg_fill = Color32::from_rgb(232, 242, 253);
+    widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    widgets.hovered.bg_fill = Color32::from_rgb(54, 63, 79);
     widgets.hovered.weak_bg_fill = widgets.hovered.bg_fill;
-    widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(147, 190, 230));
-    widgets.active.bg_fill = Color32::from_rgb(219, 236, 251);
+    widgets.hovered.bg_stroke = Stroke::new(1.0_f32, MUTED);
+    widgets.active.bg_fill = Color32::from_rgb(39, 73, 70);
     widgets.active.weak_bg_fill = widgets.active.bg_fill;
     widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     for state in [
@@ -2131,13 +2525,34 @@ fn setup_style(ctx: &egui::Context) {
         state.rounding = egui::Rounding::same(7.0);
         state.expansion = 0.0;
     }
-    style.visuals.selection.bg_fill = Color32::from_rgb(207, 228, 250);
+    style.visuals.selection.bg_fill = Color32::from_rgb(39, 73, 70);
     style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     ctx.set_style(style);
 
     let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
     let fonts_dir = std::path::PathBuf::from(windir).join("Fonts");
     let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "toolbox-icons".into(),
+        egui_phosphor::Variant::Regular.font_data(),
+    );
+    fonts
+        .families
+        .insert(icon_font(17.0).family, vec!["toolbox-icons".into()]);
+    let header_icon_face = "feature-header-icons";
+    fonts.font_data.insert(
+        header_icon_face.into(),
+        egui_phosphor::Variant::Regular
+            .font_data()
+            .tweak(egui::epaint::text::FontTweak {
+                y_offset: -4.0,
+                ..Default::default()
+            }),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name(header_icon_face.into()),
+        vec![header_icon_face.into()],
+    );
     for (name, filename) in [("cjk", "msyh.ttc"), ("segoe", "segoeui.ttf")] {
         if let Ok(bytes) = std::fs::read(fonts_dir.join(filename)) {
             fonts
@@ -2155,18 +2570,31 @@ fn setup_style(ctx: &egui::Context) {
 
 fn card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(223, 228, 236)))
-        .rounding(10.0)
-        .inner_margin(16.0)
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .rounding(12.0)
+        .inner_margin(18.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui);
         });
 }
 
-fn feature_header(ui: &mut egui::Ui, label: &str, enabled: &mut bool) {
-    row_with_width(ui, RichText::new(label).size(19.0).strong(), 48.0, |ui| {
+fn icon_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("toolbox-icons".into()))
+}
+
+fn feature_header(ui: &mut egui::Ui, icon: &str, label: &str, enabled: &mut bool) {
+    let mut heading = egui::text::LayoutJob::default();
+    let header_font =
+        egui::FontId::new(19.0, egui::FontFamily::Name("feature-header-icons".into()));
+    heading.append(icon, 0.0, egui::TextFormat::simple(header_font, ACCENT));
+    heading.append(
+        label,
+        10.0,
+        egui::TextFormat::simple(egui::FontId::proportional(19.0), TEXT),
+    );
+    row_with_width(ui, heading, 48.0, |ui| {
         let (rect, mut response) =
             ui.allocate_exact_size(egui::vec2(48.0, FIELD_HEIGHT), egui::Sense::click());
         if response.clicked() {
@@ -2186,10 +2614,10 @@ fn feature_header(ui: &mut egui::Ui, label: &str, enabled: &mut bool) {
         });
         let track = egui::Rect::from_center_size(rect.center(), egui::vec2(48.0, 24.0));
         let fill = match (*enabled, response.hovered()) {
-            (true, true) => Color32::from_rgb(31, 105, 223),
-            (true, false) => Color32::from_rgb(47, 124, 246),
-            (false, true) => Color32::from_rgb(195, 199, 205),
-            (false, false) => Color32::from_rgb(222, 225, 230),
+            (true, true) => Color32::from_rgb(133, 239, 209),
+            (true, false) => ACCENT,
+            (false, true) => Color32::from_rgb(87, 101, 122),
+            (false, false) => Color32::from_rgb(66, 77, 97),
         };
         let position = ui.ctx().animate_bool(response.id, *enabled);
         let knob = egui::pos2(
@@ -2198,7 +2626,7 @@ fn feature_header(ui: &mut egui::Ui, label: &str, enabled: &mut bool) {
         );
         let painter = ui.painter();
         painter.rect_filled(track, 12.0, fill);
-        painter.circle_filled(knob, 8.5, Color32::WHITE);
+        painter.circle_filled(knob, 8.5, if *enabled { ACCENT_TEXT } else { TEXT });
         if response.has_focus() {
             painter.rect_stroke(track.expand(2.0), 14.0, Stroke::new(1.0_f32, ACCENT));
         }
@@ -2219,7 +2647,14 @@ fn row_with_width(
         egui::vec2(ui.available_width(), FIELD_HEIGHT),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.label(label);
+            let label_width = (ui.available_width() - width - ui.spacing().item_spacing.x).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(label_width, FIELD_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(label).truncate());
+                },
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, FIELD_HEIGHT),
@@ -2334,9 +2769,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(track) if track.fill == Color32::from_rgb(47, 124, 246) => {
-                    Some(track.rect.center())
-                }
+                egui::Shape::Rect(track) if track.fill == ACCENT => Some(track.rect.center()),
                 _ => None,
             })
             .expect("expanded switch track");
@@ -2387,7 +2820,7 @@ mod tests {
         app.side_random_max_ms = 35;
         app.side_toggle_mode = true;
         app.quick_auto_side = true;
-        app.spin = Binding::from_code(0x7b).unwrap();
+        app.spin = Binding::from_code(0x73).unwrap();
         app.spin_enabled = false;
         app.spin_pixels = 23;
         app.target_path = "C:\\Games\\preternatural.exe".into();
@@ -2428,7 +2861,7 @@ mod tests {
         assert_eq!(reopened.side_random_max_ms, 35);
         assert!(reopened.side_toggle_mode);
         assert!(reopened.quick_auto_side);
-        assert_eq!(reopened.spin.label, "F12");
+        assert_eq!(reopened.spin.label, "F4");
         assert!(!reopened.spin_enabled);
         assert_eq!(reopened.spin_pixels, 23);
         assert_eq!(reopened.settings().unwrap().target_path, app.target_path);
@@ -2562,9 +2995,10 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("LvwanMutationToolbox")
-            .with_icon(icon)
-            .with_inner_size([550.0, 780.0])
-            .with_min_inner_size([450.0, 490.0]),
+            .with_decorations(false)
+            .with_icon(icon.clone())
+            .with_inner_size([850.0, 690.0])
+            .with_min_inner_size([650.0, 490.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -2572,6 +3006,14 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             let mut app = App::new(&cc.egui_ctx);
+            app.brand_icon = Some(cc.egui_ctx.load_texture(
+                "toolbox-brand",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                egui::TextureOptions::LINEAR,
+            ));
             if let Some(storage) = cc.storage {
                 app.restore(&*storage);
             }
@@ -2580,7 +3022,11 @@ fn main() -> eframe::Result<()> {
             }
             if let Ok(handle) = cc.window_handle() {
                 if let RawWindowHandle::Win32(handle) = handle.as_raw() {
-                    match tray::Tray::install(handle.hwnd.get() as _) {
+                    match tray::Tray::install(
+                        handle.hwnd.get() as _,
+                        Arc::clone(&app.power_epoch),
+                        cc.egui_ctx.clone(),
+                    ) {
                         Ok(tray) => app.tray = Some(tray),
                         Err(error) => app.error = Some(format!("托盘初始化失败：{error}")),
                     }

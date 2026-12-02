@@ -25,8 +25,7 @@ struct Instance {
 }
 
 pub struct Manager {
-    pub directory: String,
-    active_dir: String,
+    active_dir: PathBuf,
     instances: Vec<Instance>,
     windows: Vec<RunningApp>,
     launched: HashMap<PathBuf, Child>,
@@ -39,8 +38,7 @@ pub struct Manager {
 impl Default for Manager {
     fn default() -> Self {
         Self {
-            directory: r"E:\preternatural".into(),
-            active_dir: String::new(),
+            active_dir: PathBuf::new(),
             instances: Vec::new(),
             windows: Vec::new(),
             launched: HashMap::new(),
@@ -53,17 +51,33 @@ impl Default for Manager {
 }
 
 impl Manager {
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    pub fn show(&mut self, ui: &mut egui::Ui, target_path: &str) {
+        let Some(directory) = game_directory(target_path) else {
+            self.active_dir.clear();
+            self.instances.clear();
+            self.pending_delete = None;
+            card(ui, |ui| {
+                ui.label("请先在「设置 → 运行进程」选择游戏。");
+            });
+            return;
+        };
+        if self.active_dir != directory {
+            self.active_dir = directory.to_path_buf();
+            self.message = None;
+            self.refresh();
+        }
         card(ui, |ui| {
-            ui.heading("多开管理");
             ui.label("游戏目录");
-            ui.add(egui::TextEdit::singleline(&mut self.directory).desired_width(f32::INFINITY));
+            ui.colored_label(MUTED, directory.display().to_string());
             ui.horizontal(|ui| {
                 if ui.button("扫描目录").clicked() {
                     self.refresh();
                 }
-                if ui.button("新增实例").clicked() {
-                    self.message = Some(match create_instance(Path::new(self.directory.trim())) {
+                if ui
+                    .add_enabled(self.scan_error.is_none(), egui::Button::new("新增实例"))
+                    .clicked()
+                {
+                    self.message = Some(match create_instance(directory) {
                         Ok(number) => format!("已创建实例 {number}，共用原始 Data。"),
                         Err(error) => format!("创建失败：{error}"),
                     });
@@ -78,9 +92,6 @@ impl Manager {
             }
         });
 
-        if self.next_refresh.is_none() {
-            self.refresh();
-        }
         if self.next_refresh.is_some_and(|due| Instant::now() >= due) {
             self.windows = processes::running_apps();
             self.launched
@@ -88,10 +99,6 @@ impl Manager {
             self.next_refresh = Some(Instant::now() + Duration::from_secs(1));
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-        if self.active_dir != self.directory.trim() {
-            ui.label("目录已修改，点击「扫描目录」查看实例。");
-            return;
-        }
         let mut delete = None;
         for instance in &self.instances {
             let window = self
@@ -181,7 +188,7 @@ impl Manager {
             self.message = Some(if running {
                 "请先关闭实例，再删除。".into()
             } else {
-                match delete_instance(Path::new(&self.active_dir), &exe) {
+                match delete_instance(&self.active_dir, &exe) {
                     Ok(()) => "实例已删除。".into(),
                     Err(error) => format!("删除失败：{error}"),
                 }
@@ -192,8 +199,7 @@ impl Manager {
 
     fn refresh(&mut self) {
         self.pending_delete = None;
-        self.active_dir = self.directory.trim().to_owned();
-        match scan(Path::new(&self.active_dir)) {
+        match scan(&self.active_dir) {
             Ok(instances) => {
                 self.instances = instances;
                 self.scan_error = None;
@@ -204,6 +210,15 @@ impl Manager {
             }
         }
         self.next_refresh = Some(Instant::now());
+    }
+}
+
+pub fn game_directory(target_path: &str) -> Option<&Path> {
+    let exe = Path::new(target_path);
+    if exe.is_absolute() && exe.file_name().is_some() {
+        exe.parent()
+    } else {
+        None
     }
 }
 

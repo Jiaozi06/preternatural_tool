@@ -3,7 +3,7 @@ use crate::processes::{self, ForegroundTarget};
 use crate::whip::{DualWhip, WhipNoSlow, WhipSwitch};
 use crate::windows::{key, mouse_button, mouse_move, scan, send, wheel_down, Hotkeys, Input, VK_F};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -179,15 +179,15 @@ impl Drop for Spear {
 }
 
 pub fn run(
-    settings: Settings,
-    stop: &AtomicBool,
+    settings: &Settings,
+    should_stop: impl Fn() -> bool,
     enabled: &AtomicUsize,
     cooldown: &AtomicUsize,
     ready: impl FnOnce(),
 ) -> io::Result<()> {
     let f = scan(VK_F)?;
     let pickup_interval = Duration::from_millis(u64::from(settings.pickup_interval_ms));
-    let mut spear = Spear::new(&settings)?;
+    let mut spear = Spear::new(settings)?;
     let mut quick = QuickFlight::new(
         settings.jet_slot,
         settings.jet_equip_delay_ms,
@@ -224,7 +224,7 @@ pub fn run(
         settings.spin,
         settings.whip_no_slow,
     ])?;
-    let mut focus = ForegroundTarget::new(settings.target_path);
+    let mut focus = ForegroundTarget::new(settings.target_path.clone());
     let mut previous = 0;
     let mut f_repeat = None;
     let mut side_toggled = false;
@@ -232,7 +232,7 @@ pub fn run(
     let mut next_pickup = Instant::now();
     ready();
 
-    while !stop.load(Ordering::Relaxed) {
+    while !should_stop() {
         let target_pid = focus.matching_pid();
         let enabled = if target_pid != 0 {
             enabled.load(Ordering::Relaxed)
