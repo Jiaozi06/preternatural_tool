@@ -39,14 +39,17 @@ const BACKGROUND: Color32 = Color32::from_rgb(24, 28, 35);
 const EDITOR_BACKGROUND: Color32 = Color32::from_rgb(28, 33, 41);
 const SIDEBAR: Color32 = Color32::from_rgb(17, 21, 28);
 const SURFACE: Color32 = Color32::from_rgb(34, 39, 49);
+const INPUT_BACKGROUND: Color32 = Color32::from_rgb(21, 26, 34);
 const CONTROL: Color32 = Color32::from_rgb(43, 50, 63);
+const CONTROL_HOVER: Color32 = Color32::from_rgb(52, 62, 77);
+const CONTROL_ACTIVE: Color32 = Color32::from_rgb(37, 66, 64);
 const BORDER: Color32 = Color32::from_rgb(57, 65, 81);
 const TEXT: Color32 = Color32::from_rgb(238, 242, 250);
 const WINDOW_TITLE: &str = concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi");
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MUTED: Color32 = Color32::from_rgb(165, 176, 195);
 const FIELD_WIDTH: f32 = 136.0;
-const FIELD_HEIGHT: f32 = 28.0;
+const FIELD_HEIGHT: f32 = 30.0;
 const WINDOW_FIELD_WIDTH: f32 = 246.0;
 const SLOTS: [u8; 7] = [7, 1, 2, 3, 4, 5, 6];
 const SETTINGS_KEY: &str = "macro-settings";
@@ -1706,6 +1709,7 @@ impl App {
                 ui.add(
                     egui::TextEdit::multiline(json)
                         .hint_text("在这里粘贴配置 JSON")
+                        .margin(egui::Margin::symmetric(12.0, 10.0))
                         .desired_rows(5)
                         .desired_width(f32::INFINITY),
                 );
@@ -2642,39 +2646,41 @@ fn setup_style(ctx: &egui::Context) {
     };
     style.spacing.item_spacing = egui::vec2(10.0, 6.0);
     style.spacing.interact_size.y = FIELD_HEIGHT;
-    style.spacing.button_padding = egui::vec2(10.0, 4.0);
-    style.visuals.panel_fill = BACKGROUND;
-    style.visuals.window_fill = SURFACE;
-    style.visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
-    style.visuals.extreme_bg_color = SIDEBAR;
-    style.visuals.faint_bg_color = SURFACE;
-    style.visuals.hyperlink_color = ACCENT;
-    let widgets = &mut style.visuals.widgets;
+    style.spacing.button_padding = egui::vec2(12.0, 5.0);
+    let visuals = &mut style.visuals;
+    visuals.panel_fill = BACKGROUND;
+    visuals.window_fill = SURFACE;
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.window_rounding = egui::Rounding::same(12.0);
+    visuals.menu_rounding = egui::Rounding::same(9.0);
+    visuals.extreme_bg_color = INPUT_BACKGROUND;
+    visuals.code_bg_color = INPUT_BACKGROUND;
+    visuals.faint_bg_color = EDITOR_BACKGROUND;
+    visuals.hyperlink_color = ACCENT;
+    visuals.text_cursor.stroke = Stroke::new(2.0_f32, ACCENT);
+    visuals.slider_trailing_fill = true;
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.weak_bg_fill = SURFACE;
+    widgets.noninteractive.bg_fill = SURFACE;
+    widgets.noninteractive.bg_stroke.color = BORDER;
     widgets.noninteractive.fg_stroke.color = TEXT;
-    widgets.inactive.fg_stroke.color = TEXT;
-    widgets.hovered.fg_stroke.color = TEXT;
-    widgets.active.fg_stroke.color = TEXT;
-    widgets.inactive.bg_fill = CONTROL;
-    widgets.inactive.weak_bg_fill = widgets.inactive.bg_fill;
-    widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    widgets.hovered.bg_fill = Color32::from_rgb(54, 63, 79);
-    widgets.hovered.weak_bg_fill = widgets.hovered.bg_fill;
-    widgets.hovered.bg_stroke = Stroke::new(1.0_f32, MUTED);
-    widgets.active.bg_fill = Color32::from_rgb(39, 73, 70);
-    widgets.active.weak_bg_fill = widgets.active.bg_fill;
-    widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    for state in [
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
-        &mut widgets.open,
+    for (state, fill, border) in [
+        (&mut widgets.inactive, CONTROL, BORDER),
+        (&mut widgets.hovered, CONTROL_HOVER, MUTED),
+        (&mut widgets.active, CONTROL_ACTIVE, ACCENT),
+        (&mut widgets.open, CONTROL_ACTIVE, ACCENT),
     ] {
-        state.rounding = egui::Rounding::same(7.0);
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0_f32, border);
+        state.fg_stroke.color = TEXT;
+        state.rounding = egui::Rounding::same(8.0);
         state.expansion = 0.0;
     }
-    style.visuals.selection.bg_fill = Color32::from_rgb(39, 73, 70);
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    ctx.set_style(style);
+    visuals.selection.bg_fill = CONTROL_ACTIVE;
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_style_of(egui::Theme::Dark, style);
 
     let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
     let fonts_dir = std::path::PathBuf::from(windir).join("Fonts");
@@ -2885,6 +2891,35 @@ mod tests {
         }
 
         fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn controls_keep_the_toolbox_palette_when_the_system_theme_changes() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                system_theme: Some(egui::Theme::Light),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        setup_style(&ctx);
+
+        for theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    system_theme: Some(theme),
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert_eq!(ctx.theme(), egui::Theme::Dark);
+                    let style = ctx.style();
+                    assert_eq!(style.visuals.extreme_bg_color, INPUT_BACKGROUND);
+                    assert_eq!(style.visuals.widgets.inactive.weak_bg_fill, CONTROL);
+                    assert_eq!(style.visuals.widgets.open.fg_stroke.color, TEXT);
+                },
+            );
+        }
     }
 
     #[test]
