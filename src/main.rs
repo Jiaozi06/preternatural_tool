@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod flight;
+mod game_install;
 mod instance;
 mod macros;
 mod multi_instance;
@@ -21,9 +22,10 @@ use macros::{
     WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use whip::{DEFAULT_CHARGE_MS, DEFAULT_DUAL_EQUIP_MS, DEFAULT_RECOVERY_MS, DEFAULT_WAIT_MS};
@@ -200,6 +202,11 @@ struct App {
     page: Page,
     target_path: String,
     target_title: String,
+    custom_game_directory: Option<PathBuf>,
+    remembered_game_directory: Arc<Mutex<Option<PathBuf>>>,
+    game_directory_observer: Option<mpsc::Sender<()>>,
+    detected_game_install: Option<game_install::DetectedInstall>,
+    game_directory_error: Option<String>,
     running_apps: Vec<processes::RunningApp>,
     apps_refreshed: Option<Instant>,
     worker: Option<Worker>,
@@ -387,6 +394,10 @@ struct SavedSettings {
     target_path: String,
     #[serde(default)]
     target_title: String,
+    #[serde(default)]
+    custom_game_directory: Option<PathBuf>,
+    #[serde(default)]
+    remembered_game_directory: Option<PathBuf>,
     #[serde(default = "enabled_by_default")]
     overlay_enabled: bool,
     #[serde(default = "default_overlay_opacity")]
@@ -619,6 +630,11 @@ impl App {
             brand_icon: None,
             target_path: String::new(),
             target_title: String::new(),
+            custom_game_directory: None,
+            remembered_game_directory: Arc::default(),
+            game_directory_observer: None,
+            detected_game_install: None,
+            game_directory_error: None,
             running_apps: Vec::new(),
             apps_refreshed: None,
             worker: None,
@@ -866,6 +882,8 @@ impl App {
         self.quick_auto_side = flight.quick_auto_side;
         self.target_path = saved.target_path;
         self.target_title = saved.target_title;
+        self.custom_game_directory = saved.custom_game_directory;
+        *self.remembered_game_directory.lock().unwrap() = saved.remembered_game_directory;
         self.overlay_enabled = saved.overlay_enabled;
         self.overlay_opacity = saved.overlay_opacity.clamp(20, 100);
         if self.update_mirror != saved.update_mirror {
@@ -1655,8 +1673,9 @@ impl App {
                     let backup = ConfigBackup {
                         format_version: CONFIG_FORMAT_VERSION,
                         settings: self.saved_settings(),
-                        multi_instance_directory: multi_instance::game_directory(&self.target_path)
-                            .map(|path| path.to_string_lossy().into_owned())
+                        multi_instance_directory: self
+                            .effective_game_directory()
+                            .map(|(path, _)| path.to_string_lossy().into_owned())
                             .unwrap_or_default(),
                     };
                     self.config_status = Some(match serde_json::to_string_pretty(&backup) {
@@ -1778,6 +1797,72 @@ impl App {
         });
     }
 
+    fn effective_game_directory(&self) -> Option<(PathBuf, &'static str)> {
+        let remembered = self.remembered_game_directory.lock().unwrap().clone();
+        game_install::effective_directory(
+            self.custom_game_directory.as_deref(),
+            remembered.as_deref(),
+            self.detected_game_install.as_ref(),
+            &self.target_path,
+        )
+        .map(|(path, source)| (path.to_path_buf(), source))
+    }
+
+    fn game_directory_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.label(RichText::new("游戏目录").size(19.0).strong());
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("自动定位").clicked() {
+                    self.custom_game_directory = None;
+                    if let Some(directory) = game_install::running_directory() {
+                        *self.remembered_game_directory.lock().unwrap() = Some(directory);
+                    }
+                    self.detected_game_install = game_install::detect_offline();
+                    self.game_directory_error = None;
+                }
+                if ui.button("自定义路径…").clicked() {
+                    match game_install::choose_folder() {
+                        Ok(Some(directory)) => {
+                            match game_install::normalize_game_directory(&directory) {
+                                Ok(directory) => {
+                                    self.custom_game_directory = Some(directory);
+                                    self.game_directory_error = None;
+                                }
+                                Err(error) => self.game_directory_error = Some(error.to_string()),
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.game_directory_error =
+                                Some(format!("无法打开目录选择器：{error}"));
+                        }
+                    }
+                }
+                if self.custom_game_directory.is_some() {
+                    ui.colored_label(MUTED, "点「自动定位」可清除自定义路径");
+                }
+            });
+            if let Some((path, source)) = self.effective_game_directory() {
+                ui.label(path.to_string_lossy());
+                ui.colored_label(MUTED, format!("来源：{source}"));
+            } else {
+                ui.colored_label(MUTED, "未找到游戏目录，请使用「自定义路径…」选择。");
+            }
+            if let Some(error) = &self.game_directory_error {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+        });
+    }
+
+    fn multi_instance_page(&mut self, ui: &mut egui::Ui) {
+        self.game_directory_card(ui);
+        let directory = self.effective_game_directory().map(|(path, _)| path);
+        if directory.is_some() {
+            ui.add_space(12.0);
+        }
+        self.multi_instance.show(ui, directory.as_deref());
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         if self.online_manifest.is_none()
             && self.update_receiver.is_none()
@@ -1859,6 +1944,8 @@ impl App {
                 ui.colored_label(MUTED, "停止热键后可以更换运行进程。");
             }
         });
+        ui.add_space(12.0);
+        self.game_directory_card(ui);
         ui.add_space(12.0);
         card(ui, |ui| {
             feature_header(ui, icons::MONITOR, "功能悬浮窗", &mut self.overlay_enabled);
@@ -2074,6 +2161,8 @@ impl App {
             update_mirror: self.update_mirror,
             target_path: self.target_path.clone(),
             target_title: self.target_title.clone(),
+            custom_game_directory: self.custom_game_directory.clone(),
+            remembered_game_directory: self.remembered_game_directory.lock().unwrap().clone(),
             overlay_enabled: self.overlay_enabled,
             overlay_opacity: self.overlay_opacity,
         }
@@ -2404,9 +2493,7 @@ impl eframe::App for App {
                                         Page::Home => return self.home_page(ui),
                                         Page::Flight => return self.flight_settings(ui),
                                         Page::Settings => return self.settings_page(ui),
-                                        Page::MultiInstance => {
-                                            return self.multi_instance.show(ui, &self.target_path)
-                                        }
+                                        Page::MultiInstance => return self.multi_instance_page(ui),
                                         Page::Battle => {
                                             self.battle_settings(ui);
                                             ui.add_space(12.0);
@@ -2886,6 +2973,8 @@ mod tests {
         app.spin_pixels = 23;
         app.target_path = "C:\\Games\\preternatural.exe".into();
         app.target_title = "超自然行动组".into();
+        app.custom_game_directory = Some(PathBuf::from(r"C:\Games\Alternative"));
+        *app.remembered_game_directory.lock().unwrap() = Some(PathBuf::from(r"C:\Games"));
         app.overlay_enabled = false;
         app.overlay_opacity = 67;
         app.whip_enabled = false;
@@ -2928,6 +3017,15 @@ mod tests {
         assert_eq!(reopened.spin_pixels, 23);
         assert_eq!(reopened.settings().unwrap().target_path, app.target_path);
         assert_eq!(reopened.target_title, "超自然行动组");
+        assert_eq!(reopened.custom_game_directory, app.custom_game_directory);
+        assert_eq!(
+            reopened
+                .remembered_game_directory
+                .lock()
+                .unwrap()
+                .as_deref(),
+            Some(std::path::Path::new(r"C:\Games"))
+        );
         assert!(!reopened.overlay_enabled);
         assert_eq!(reopened.overlay_opacity, 67);
         assert_eq!(reopened.whip.label, "F11");
@@ -3078,6 +3176,16 @@ fn main() -> eframe::Result<()> {
             ));
             if let Some(storage) = cc.storage {
                 app.restore(&*storage);
+            }
+            app.detected_game_install = game_install::detect_offline();
+            match game_install::observe_running_directory(
+                Arc::clone(&app.remembered_game_directory),
+                cc.egui_ctx.clone(),
+            ) {
+                Ok(observer) => app.game_directory_observer = Some(observer),
+                Err(error) => {
+                    app.game_directory_error = Some(format!("无法自动监测游戏进程：{error}"));
+                }
             }
             if let Err(error) = shortcuts::create_desktop_shortcut() {
                 app.error = Some(format!("桌面快捷方式创建失败：{error}"));

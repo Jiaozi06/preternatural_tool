@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -73,6 +76,35 @@ fn process_path(pid: u32) -> Option<String> {
         result != 0
     };
     ok.then(|| String::from_utf16_lossy(&value[..length as usize]))
+}
+
+pub fn find_process_path(executable: &str) -> Option<PathBuf> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut valid = unsafe { Process32FirstW(snapshot, &mut entry) };
+    let mut found = None;
+    while valid != 0 {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(entry.szExeFile.len());
+        if String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case(executable) {
+            if let Some(path) = process_path(entry.th32ProcessID) {
+                found = Some(PathBuf::from(path));
+                break;
+            }
+        }
+        valid = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    unsafe { CloseHandle(snapshot) };
+    found
 }
 
 pub fn running_apps() -> Vec<RunningApp> {

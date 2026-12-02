@@ -51,14 +51,11 @@ impl Default for Manager {
 }
 
 impl Manager {
-    pub fn show(&mut self, ui: &mut egui::Ui, target_path: &str) {
-        let Some(directory) = game_directory(target_path) else {
+    pub fn show(&mut self, ui: &mut egui::Ui, directory: Option<&Path>) {
+        let Some(directory) = directory else {
             self.active_dir.clear();
             self.instances.clear();
             self.pending_delete = None;
-            card(ui, |ui| {
-                ui.label("请先在「设置 → 运行进程」选择游戏。");
-            });
             return;
         };
         if self.active_dir != directory {
@@ -67,8 +64,6 @@ impl Manager {
             self.refresh();
         }
         card(ui, |ui| {
-            ui.label("游戏目录");
-            ui.colored_label(MUTED, directory.display().to_string());
             ui.horizontal(|ui| {
                 if ui.button("扫描目录").clicked() {
                     self.refresh();
@@ -213,16 +208,7 @@ impl Manager {
     }
 }
 
-pub fn game_directory(target_path: &str) -> Option<&Path> {
-    let exe = Path::new(target_path);
-    if exe.is_absolute() && exe.file_name().is_some() {
-        exe.parent()
-    } else {
-        None
-    }
-}
-
-fn validate_directory(root: &Path) -> io::Result<()> {
+pub fn validate_directory(root: &Path) -> io::Result<()> {
     if !root.is_absolute() || !root.join(EXE).is_file() || !root.join(DATA).is_dir() {
         return Err(io::Error::other(
             "请选择包含 preternatural.exe 和 preternatural_Data 的游戏目录。",
