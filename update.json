@@ -1,10 +1,11 @@
 {
-  "version": "1.6.0",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.0",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.0/LvwanToolbox-v1.6.0.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.0/LvwanToolbox-v1.6.0.exe",
+  "version": "1.6.2",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.2",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.2/LvwanToolbox-v1.6.2.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.2/LvwanToolbox-v1.6.2.exe",
   "changelog": [
-    "启动时检查程序所在目录，发现旧版 EXE 后弹窗列出文件，确认后才删除。",
-    "可勾选「以后不再提示」，也可在设置页恢复提示或手动检查旧版本。"
+    "运行《超自然行动组》时自动记录游戏目录，关闭游戏后仍可使用。",
+    "设置和多开页显示游戏目录及来源，提供自动定位和自定义路径，手动路径优先生效。",
+    "游戏未运行时，可通过 Windows 安装登记和常见安装目录定位。"
   ]
 }
