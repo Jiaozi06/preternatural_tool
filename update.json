@@ -1,10 +1,10 @@
 {
-  "version": "1.6.4",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.4",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.4/LvwanToolbox-v1.6.4.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.4/LvwanToolbox-v1.6.4.exe",
+  "version": "1.6.5",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.5",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.5/LvwanToolbox-v1.6.5.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.5/LvwanToolbox-v1.6.5.exe",
   "changelog": [
-    "底部新增「启动游戏」按钮，位于热键开关左侧。点击后从当前游戏目录启动《超自然行动组》。",
-    "找不到游戏目录时会打开设置页，提示选择目录。"
+    "多开功能改用 Windows 内置的 mklink /J 创建共享 Data 的目录联接。",
+    "创建失败时会提示共享 Data 需要支持目录联接的分区。"
   ]
 }
