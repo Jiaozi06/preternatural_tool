@@ -2383,6 +2383,25 @@ impl eframe::App for App {
                                 self.start();
                             }
                         }
+                        let launch =
+                            egui::Button::new("启动游戏").min_size(egui::vec2(106.0, 34.0));
+                        if ui
+                            .add_enabled(!consumed_click && !modal_open, launch)
+                            .clicked()
+                        {
+                            if let Some((directory, _)) = self.effective_game_directory() {
+                                self.error = std::process::Command::new(
+                                    directory.join(game_install::GAME_EXE),
+                                )
+                                .current_dir(&directory)
+                                .spawn()
+                                .err()
+                                .map(|error| format!("启动游戏失败：{error}"));
+                            } else {
+                                self.page = Page::Settings;
+                                self.error = Some("请在设置页选择游戏目录。".into());
+                            }
+                        }
                     });
                 });
             });
