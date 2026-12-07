@@ -4,11 +4,13 @@ use eframe::egui;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Storage::FileSystem::CopyFileW;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const GAME: &str = "preternatural";
@@ -316,38 +318,89 @@ fn create_instance(root: &Path) -> io::Result<u32> {
         }) {
             continue;
         }
-        let system_root = std::env::var_os("SystemRoot")
-            .ok_or_else(|| io::Error::other("无法定位 Windows PowerShell。"))?;
-        let output = Command::new(PathBuf::from(system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
-                $ErrorActionPreference = 'Stop'
-                [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-                Set-Location -LiteralPath $env:LVWAN_GAME_DIR
-                $sourceExe = Join-Path $env:LVWAN_GAME_DIR 'preternatural.exe'
-                $aliasExe = Join-Path $env:LVWAN_GAME_DIR $env:LVWAN_ALIAS_EXE
-                $sourceData = Join-Path $env:LVWAN_GAME_DIR 'preternatural_Data'
-                [IO.File]::Copy($sourceExe, $aliasExe, $false)
-                try {
-                    New-Item -ItemType Junction -Path ('.\' + $env:LVWAN_ALIAS_DATA) -Target $sourceData | Out-Null
-                } catch {
-                    [IO.File]::Delete($aliasExe)
-                    throw
-                }
-            "#])
-            .env("LVWAN_GAME_DIR", root)
-            .env("LVWAN_ALIAS_EXE", exe)
-            .env("LVWAN_ALIAS_DATA", data)
-            .output()?;
-        if output.status.success() {
-            return Ok(number);
+        let alias_exe = root.join(exe);
+        let wide =
+            |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+        // Fail if another instance claimed this filename after the check above.
+        if unsafe { CopyFileW(wide(&root.join(EXE)).as_ptr(), wide(&alias_exe).as_ptr(), 1) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        let error = String::from_utf8_lossy(&output.stderr);
-        return Err(io::Error::other(if error.trim().is_empty() {
-            format!("创建目录联接失败（{}）", output.status)
-        } else {
-            error.trim().to_owned()
-        }));
+        if let Err(error) = create_data_junction(&root.join(data), &root.join(DATA)) {
+            if let Err(cleanup) = fs::remove_file(&alias_exe) {
+                return Err(io::Error::other(format!(
+                    "{error}。清理实例 EXE 失败：{cleanup}"
+                )));
+            }
+            return Err(error);
+        }
+        return Ok(number);
     }
     Err(io::Error::other("1 到 999 的实例编号均已占用。"))
+}
+
+fn create_data_junction(link: &Path, target: &Path) -> io::Result<()> {
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("无法定位 Windows 命令提示符。"))?;
+    let output = Command::new(PathBuf::from(system_root).join(r"System32\cmd.exe"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["/D", "/U", "/V:OFF", "/C"])
+        .raw_arg(r#"mklink /J "%LVWAN_ALIAS_DATA%" "%LVWAN_SOURCE_DATA%""#)
+        .env("LVWAN_ALIAS_DATA", link)
+        .env("LVWAN_SOURCE_DATA", target)
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let details: Vec<_> = output
+        .stderr
+        .chunks_exact(2)
+        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .collect();
+    let details = String::from_utf16_lossy(&details);
+    let details = if details.trim().is_empty() {
+        output.status.to_string()
+    } else {
+        details.trim().to_owned()
+    };
+    Err(io::Error::other(format!(
+        "创建目录联接失败：{details}。共享游戏数据需要支持目录联接的分区，例如 NTFS。"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn creates_and_removes_a_shared_instance_with_special_characters_in_the_path() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("lvwan {nonce} 中文 & %PATH% !"));
+        let original_data = root.join(DATA);
+        let marker = original_data.join("asset.txt");
+        let alias_exe = root.join(format!("1_{EXE}"));
+        let alias_data = root.join(format!("1_{DATA}"));
+        fs::create_dir_all(&original_data).unwrap();
+        fs::write(root.join(EXE), b"test executable").unwrap();
+        fs::write(&marker, b"shared asset").unwrap();
+
+        let created = create_instance(&root);
+        let shared = fs::read(alias_data.join("asset.txt"));
+        let removed = delete_instance(&root, &alias_exe);
+        let original = fs::read(&marker);
+        let alias_removed = !alias_exe.exists() && !alias_data.exists();
+
+        fs::remove_file(marker).unwrap();
+        fs::remove_file(root.join(EXE)).unwrap();
+        fs::remove_dir(original_data).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(created.unwrap(), 1);
+        assert_eq!(shared.unwrap(), b"shared asset");
+        removed.unwrap();
+        assert_eq!(original.unwrap(), b"shared asset");
+        assert!(alias_removed);
+    }
 }
