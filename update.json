@@ -1,10 +1,10 @@
 {
-  "version": "1.6.3",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.3",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.3/LvwanToolbox-v1.6.3.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.3/LvwanToolbox-v1.6.3.exe",
+  "version": "1.6.4",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.4",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.4/LvwanToolbox-v1.6.4.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.4/LvwanToolbox-v1.6.4.exe",
   "changelog": [
-    "输入框、按钮、下拉菜单和工具箱弹窗统一使用深色配色。",
-    "优化控件圆角、间距和悬停、聚焦状态。Windows 切换浅色模式时，工具箱界面继续使用同一套配色。"
+    "底部新增「启动游戏」按钮，位于热键开关左侧。点击后从当前游戏目录启动《超自然行动组》。",
+    "找不到游戏目录时会打开设置页，提示选择目录。"
   ]
 }
