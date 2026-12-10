@@ -1,10 +1,10 @@
 {
-  "version": "1.6.5",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.5",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.5/LvwanToolbox-v1.6.5.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.5/LvwanToolbox-v1.6.5.exe",
+  "version": "1.6.7",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.7",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.7/LvwanToolbox-v1.6.7.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.7/LvwanToolbox-v1.6.7.exe",
   "changelog": [
-    "多开功能改用 Windows 内置的 mklink /J 创建共享 Data 的目录联接。",
-    "创建失败时会提示共享 Data 需要支持目录联接的分区。"
+    "修复启动时恢复到异常小窗口的问题。发现异常窗口尺寸后，按默认大小重新打开。",
+    "启动热键后每秒检查键鼠钩子。连续三次检测到新输入但没有收到任何钩子回调时，自动重建钩子。"
   ]
 }
