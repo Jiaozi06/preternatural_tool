@@ -3,6 +3,8 @@ use std::io;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 const WHEEL: u32 = 0x0800;
 const KEY_UP: u32 = 0x0002;
@@ -200,6 +202,53 @@ static HELD: AtomicUsize = AtomicUsize::new(0);
 static CAPTURED: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static PRESSED: AtomicUsize = AtomicUsize::new(0);
+static HOOK_ACTIVITY: AtomicUsize = AtomicUsize::new(0);
+
+pub struct HookWatch {
+    next_check: Instant,
+    last_sample: Option<(u32, usize)>,
+    missed_checks: u8,
+}
+
+impl HookWatch {
+    pub fn new() -> Self {
+        Self {
+            next_check: Instant::now(),
+            last_sample: None,
+            missed_checks: 0,
+        }
+    }
+
+    pub fn needs_refresh(&mut self, now: Instant) -> bool {
+        if now < self.next_check {
+            return false;
+        }
+        self.next_check = now + Duration::from_secs(1);
+        let mut input = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if unsafe { GetLastInputInfo(&mut input) } == 0 {
+            self.last_sample = None;
+            self.missed_checks = 0;
+            return false;
+        }
+        self.observe(input.dwTime, HOOK_ACTIVITY.load(Relaxed))
+    }
+
+    fn observe(&mut self, input: u32, activity: usize) -> bool {
+        if self.last_sample.replace((input, activity)).is_some_and(
+            |(previous_input, previous_activity)| {
+                input != previous_input && activity == previous_activity
+            },
+        ) {
+            self.missed_checks = self.missed_checks.saturating_add(1);
+        } else {
+            self.missed_checks = 0;
+        }
+        self.missed_checks >= 3
+    }
+}
 
 fn matches_foreground() -> bool {
     let pid = TARGET_PID.load(Relaxed);
@@ -237,6 +286,7 @@ fn handle_button(vk: u32, up: bool, foreground: bool) -> bool {
 
 extern "system" fn keyboard_hook(code: i32, message: usize, data: isize) -> isize {
     if code == 0 && matches!(message, 0x0100 | 0x0101 | 0x0104 | 0x0105) {
+        HOOK_ACTIVITY.fetch_add(1, Relaxed);
         let event = unsafe { &*(data as *const HookKey) };
         if event.flags & 0x10 == 0 || event.extra != OWN_INPUT {
             let up = matches!(message, 0x0101 | 0x0105);
@@ -293,6 +343,7 @@ fn mouse_hook_button(message: usize, data: u32) -> Option<(u32, bool)> {
 
 extern "system" fn mouse_hook(code: i32, message: usize, data: isize) -> isize {
     if code == 0 {
+        HOOK_ACTIVITY.fetch_add(1, Relaxed);
         let event = unsafe { &*(data as *const HookMouse) };
         if event.flags & 1 == 0 || event.extra != OWN_INPUT {
             if message == 0x0201 {
@@ -452,6 +503,20 @@ fn clear_bindings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_watch_refreshes_only_after_consecutive_unanswered_input_samples() {
+        let mut watch = HookWatch::new();
+        assert!(!watch.observe(10, 5));
+        assert!(!watch.observe(11, 5));
+        assert!(!watch.observe(12, 5));
+        assert!(!watch.observe(12, 5));
+        assert!(!watch.observe(13, 5));
+        assert!(!watch.observe(14, 6));
+        assert!(!watch.observe(15, 6));
+        assert!(!watch.observe(16, 6));
+        assert!(watch.observe(17, 6));
+    }
 
     #[test]
     fn disabled_features_pass_through_and_existing_presses_keep_their_routing() {

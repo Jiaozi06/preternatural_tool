@@ -46,6 +46,8 @@ const CONTROL_ACTIVE: Color32 = Color32::from_rgb(37, 66, 64);
 const BORDER: Color32 = Color32::from_rgb(57, 65, 81);
 const TEXT: Color32 = Color32::from_rgb(238, 242, 250);
 const WINDOW_TITLE: &str = concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi");
+const DEFAULT_WINDOW_SIZE: [f32; 2] = [850.0, 690.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [650.0, 490.0];
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MUTED: Color32 = Color32::from_rgb(165, 176, 195);
 const FIELD_WIDTH: f32 = 136.0;
@@ -126,8 +128,12 @@ impl Worker {
                     if power_epoch.load(Ordering::Relaxed) != epoch {
                         continue;
                     }
-                    if let Err(error) = result {
-                        let _ = sender.send(WorkerEvent::Failed(error.to_string()));
+                    match result {
+                        Ok(macros::RunExit::RefreshHooks) => continue,
+                        Ok(macros::RunExit::Stopped) => {}
+                        Err(error) => {
+                            let _ = sender.send(WorkerEvent::Failed(error.to_string()));
+                        }
                     }
                     break;
                 }
@@ -2895,6 +2901,30 @@ fn dropdown(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_replaces_collapsed_window_geometry() {
+        use super::*;
+
+        let origin = Some(egui::Pos2::ZERO);
+        for size in [[64.0, 64.0], MIN_WINDOW_SIZE, [650.4, 489.7], [850.0, 64.0]] {
+            let recovered = recover_startup_window(
+                egui::ViewportBuilder::default()
+                    .with_position([0.0, 0.0])
+                    .with_inner_size(size),
+            );
+            assert_eq!(recovered.inner_size, Some(DEFAULT_WINDOW_SIZE.into()));
+            assert_eq!(recovered.position, None);
+        }
+
+        let normal = recover_startup_window(
+            egui::ViewportBuilder::default()
+                .with_position([0.0, 0.0])
+                .with_inner_size([850.0, 560.0]),
+        );
+        assert_eq!(normal.inner_size, Some(egui::vec2(850.0, 560.0)));
+        assert_eq!(normal.position, origin);
+    }
+
     use super::*;
 
     #[derive(Default)]
@@ -3185,6 +3215,23 @@ mod tests {
     }
 }
 
+fn recover_startup_window(mut viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    let [min_width, min_height] = MIN_WINDOW_SIZE;
+    if viewport.inner_size.is_some_and(|size| {
+        // Windows converts saved physical pixels back to logical points at the current DPI.
+        let (width, height) = (size.x.round(), size.y.round());
+        !width.is_finite()
+            || !height.is_finite()
+            || width < min_width
+            || height < min_height
+            || (width == min_width && height == min_height)
+    }) {
+        viewport.inner_size = Some(DEFAULT_WINDOW_SIZE.into());
+        viewport.position = None;
+    }
+    viewport
+}
+
 fn main() -> eframe::Result<()> {
     if unsafe { IsUserAnAdmin() } == 0 {
         startup_message("请通过 Windows 用户账户控制提示，以管理员身份运行工具箱。");
@@ -3211,8 +3258,9 @@ fn main() -> eframe::Result<()> {
             .with_app_id("LvwanMutationToolbox")
             .with_decorations(false)
             .with_icon(icon.clone())
-            .with_inner_size([850.0, 690.0])
-            .with_min_inner_size([650.0, 490.0]),
+            .with_inner_size(DEFAULT_WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE),
+        window_builder: Some(Box::new(recover_startup_window)),
         ..Default::default()
     };
     eframe::run_native(

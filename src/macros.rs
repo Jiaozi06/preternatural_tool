@@ -178,13 +178,18 @@ impl Drop for Spear {
     }
 }
 
+pub enum RunExit {
+    Stopped,
+    RefreshHooks,
+}
+
 pub fn run(
     settings: &Settings,
     should_stop: impl Fn() -> bool,
     enabled: &AtomicUsize,
     cooldown: &AtomicUsize,
     ready: impl FnOnce(),
-) -> io::Result<()> {
+) -> io::Result<RunExit> {
     let f = scan(VK_F)?;
     let pickup_interval = Duration::from_millis(u64::from(settings.pickup_interval_ms));
     let mut spear = Spear::new(settings)?;
@@ -230,6 +235,7 @@ pub fn run(
     let mut side_toggled = false;
     let mut quick_started_at = None;
     let mut next_pickup = Instant::now();
+    let mut hook_watch = crate::windows::HookWatch::new();
     ready();
 
     while !should_stop() {
@@ -240,6 +246,9 @@ pub fn run(
             0
         };
         let down = hotkeys.read(enabled, target_pid);
+        if hook_watch.needs_refresh(Instant::now()) {
+            return Ok(RunExit::RefreshHooks);
+        }
         let focused = target_pid != 0 && processes::foreground_pid() == target_pid;
         if target_pid != 0 && !focused {
             hotkeys.suspend();
@@ -398,5 +407,5 @@ pub fn run(
             thread::sleep(delay);
         }
     }
-    Ok(())
+    Ok(RunExit::Stopped)
 }
