@@ -760,42 +760,21 @@ impl App {
     }
 
     fn apply_feature_parameters(&mut self, saved: &SavedSettings) {
-        if SLOTS.contains(&saved.weapon) && SLOTS.contains(&saved.swap) {
-            self.weapon = saved.weapon;
-            self.swap = saved.swap;
-        }
         self.pickup_interval_ms = saved.pickup_interval_ms.max(1);
         self.delays = saved.delays;
         self.delays[2] = self.delays[2].max(20);
         self.delays[4] = self.delays[4].max(20);
         self.spear_cooldown_ms = saved.spear_cooldown_ms;
-        if saved.whip.slots.iter().all(|slot| SLOTS.contains(slot)) {
-            self.whip_slots = saved.whip.slots;
-        }
         self.whip_charge_ms = saved.whip.charge_ms.max(1);
         self.whip_equip_ms = saved.whip_equip_ms;
         self.whip_wait_ms = saved.whip.wait_ms;
-        if saved
-            .whip_switch
-            .slots
-            .iter()
-            .all(|slot| SLOTS.contains(slot))
-        {
-            self.whip_switch_slots = saved.whip_switch.slots;
-        }
         self.whip_switch_charge_ms = saved.whip_switch.charge_ms.max(1);
         self.whip_switch_recovery_ms = saved.whip_switch.wait_ms;
         self.whip_switch_return_ms = saved.whip_switch_return_ms;
         self.whip_switch_cooldown_ms = saved.whip_switch_cooldown_ms;
         self.spin_pixels = saved.spin.pixels.max(1);
-        if SLOTS.contains(&saved.whip_no_slow.slot) {
-            self.revolver_slot = saved.whip_no_slow.slot;
-        }
         self.whip_no_slow_charge_ms = saved.whip_no_slow.charge_ms.clamp(10, 60_000);
         self.revolver_wait_ms = saved.whip_no_slow.revolver_wait_ms.clamp(10, 60_000);
-        if SLOTS.contains(&saved.flight.jet_slot) {
-            self.jet_slot = saved.flight.jet_slot;
-        }
         self.jet_equip_delay_ms = saved.flight.jet_equip_delay_ms;
         self.jet_delay_ms = saved.flight.jet_delay_ms;
         self.side_ms = saved.flight.side_ms.max(1);
@@ -805,6 +784,24 @@ impl App {
 
     fn apply_settings(&mut self, saved: SavedSettings) {
         self.apply_feature_parameters(&saved);
+        // Slots belong to the local loadout, not an imported timing preset.
+        let valid_pair = |[a, b]: [u8; 2]| a != b && SLOTS.contains(&a) && SLOTS.contains(&b);
+        if valid_pair([saved.weapon, saved.swap]) {
+            self.weapon = saved.weapon;
+            self.swap = saved.swap;
+        }
+        if valid_pair(saved.whip.slots) {
+            self.whip_slots = saved.whip.slots;
+        }
+        if valid_pair(saved.whip_switch.slots) {
+            self.whip_switch_slots = saved.whip_switch.slots;
+        }
+        if SLOTS.contains(&saved.whip_no_slow.slot) {
+            self.revolver_slot = saved.whip_no_slow.slot;
+        }
+        if SLOTS.contains(&saved.flight.jet_slot) {
+            self.jet_slot = saved.flight.jet_slot;
+        }
         self.auto_start_hotkeys = saved.auto_start_hotkeys;
         self.ignore_startup_cleanup = saved.ignore_startup_cleanup;
         self.pickup = restore_binding(saved.pickup, Binding::new(b'G' as u32, "G"), &[], false);
@@ -1440,7 +1437,7 @@ impl App {
             if !self.whip_no_slow_enabled {
                 return;
             }
-            ui.colored_label(MUTED, "先装备鞭子，按一次热键执行。");
+            ui.colored_label(MUTED, "手持长枪，然后按一次热键。");
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 row(ui, "热键", |ui| {
                     self.hotkey_button(ui, HotkeyField::WhipNoSlow)
@@ -1711,7 +1708,10 @@ impl App {
             let mut apply = false;
             let mut cancel = false;
             if let Some(json) = &mut self.config_import {
-                ui.colored_label(MUTED, "仅导入功能参数，保留当前热键、开关和游戏路径。");
+                ui.colored_label(
+                    MUTED,
+                    "导入延迟、分段和转圈速度，保留热键、物品位、开关和游戏路径。",
+                );
                 ui.add(
                     egui::TextEdit::multiline(json)
                         .hint_text("在这里粘贴配置 JSON")
@@ -2899,6 +2899,127 @@ fn dropdown(
     );
 }
 
+fn recover_startup_window(mut viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    let [min_width, min_height] = MIN_WINDOW_SIZE;
+    if viewport.inner_size.is_some_and(|size| {
+        // Windows converts saved physical pixels back to logical points at the current DPI.
+        let (width, height) = (size.x.round(), size.y.round());
+        !width.is_finite()
+            || !height.is_finite()
+            || width < min_width
+            || height < min_height
+            || (width == min_width && height == min_height)
+    }) {
+        viewport.inner_size = Some(DEFAULT_WINDOW_SIZE.into());
+        viewport.position = None;
+    }
+    viewport
+}
+
+fn main() -> eframe::Result<()> {
+    if unsafe { IsUserAnAdmin() } == 0 {
+        startup_message("请通过 Windows 用户账户控制提示，以管理员身份运行工具箱。");
+        return Ok(());
+    }
+    let _instance = match instance::Instance::acquire() {
+        Ok(Some(instance)) => instance,
+        Ok(None) => {
+            startup_message(
+                "已有工具箱在运行。请关闭原窗口，或在托盘图标上右键选择「退出」，再打开本版。",
+            );
+            return Ok(());
+        }
+        Err(error) => {
+            startup_message(&format!("无法检查工具箱是否已在运行：{error}"));
+            return Ok(());
+        }
+    };
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/toolbox.png"))
+        .expect("embedded application icon must be a valid PNG");
+    updates::cleanup_replacement_backup();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_app_id("LvwanMutationToolbox")
+            .with_decorations(false)
+            .with_icon(icon.clone())
+            .with_inner_size(DEFAULT_WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE),
+        window_builder: Some(Box::new(recover_startup_window)),
+        ..Default::default()
+    };
+    eframe::run_native(
+        WINDOW_TITLE,
+        options,
+        Box::new(|cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            app.brand_icon = Some(cc.egui_ctx.load_texture(
+                "toolbox-brand",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                ),
+                egui::TextureOptions::LINEAR,
+            ));
+            if let Some(storage) = cc.storage {
+                app.restore(storage);
+            }
+            app.detected_game_install = game_install::detect_offline();
+            match game_install::observe_running_directory(
+                Arc::clone(&app.remembered_game_directory),
+                cc.egui_ctx.clone(),
+            ) {
+                Ok(observer) => app.game_directory_observer = Some(observer),
+                Err(error) => {
+                    app.game_directory_error = Some(format!("无法自动监测游戏进程：{error}"));
+                }
+            }
+            if let Err(error) = shortcuts::create_desktop_shortcut() {
+                app.error = Some(format!("桌面快捷方式创建失败：{error}"));
+            }
+            if let Ok(handle) = cc.window_handle() {
+                if let RawWindowHandle::Win32(handle) = handle.as_raw() {
+                    match tray::Tray::install(
+                        handle.hwnd.get() as _,
+                        Arc::clone(&app.power_epoch),
+                        cc.egui_ctx.clone(),
+                    ) {
+                        Ok(tray) => app.tray = Some(tray),
+                        Err(error) => app.error = Some(format!("托盘初始化失败：{error}")),
+                    }
+                }
+            }
+            match overlay::Overlay::create(app.overlay_opacity) {
+                Ok(overlay) => app.overlay = Some(overlay),
+                Err(error) => {
+                    app.error
+                        .get_or_insert_with(|| format!("功能悬浮窗初始化失败：{error}"));
+                }
+            }
+            if app.auto_start_hotkeys {
+                app.start();
+            }
+            if !app.ignore_startup_cleanup {
+                app.scan_old_versions(true);
+            }
+            app.check_startup_update();
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+fn startup_message(message: &str) {
+    let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain([0]).collect();
+    let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -3018,6 +3139,37 @@ mod tests {
         assert!(shows_charge(&reopened));
         assert!(app.whip_switch_enabled);
         assert_eq!(app.whip_switch_charge_ms, 275);
+    }
+
+    #[test]
+    fn importing_parameters_preserves_loadout_and_local_settings() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        let mut preset = app.saved_settings();
+        preset.weapon = 3;
+        preset.swap = 4;
+        preset.whip.slots = [3, 4];
+        preset.whip_switch.slots = [4, 5];
+        preset.whip_no_slow.slot = 7;
+        preset.flight.jet_slot = 2;
+        preset.pickup = 5;
+        preset.pickup_enabled = false;
+        preset.target_path = "other.exe".into();
+        preset.custom_game_directory = Some(PathBuf::from("other"));
+        preset.pickup_interval_ms = 14;
+        preset.whip_switch_return_ms = 67;
+        preset.flight.side_random_max_ms = 25;
+        preset.spin.pixels = 18;
+        let mut expected = app.saved_settings();
+        expected.pickup_interval_ms = 14;
+        expected.whip_switch_return_ms = 67;
+        expected.flight.side_random_max_ms = 25;
+        expected.spin.pixels = 18;
+        app.apply_feature_parameters(&preset);
+        assert_eq!(
+            serde_json::to_value(app.saved_settings()).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
     }
 
     #[test]
@@ -3212,126 +3364,5 @@ mod tests {
         app.listening = Some(HotkeyField::Attack);
         click(&ctx, &mut app, egui::PointerButton::Primary);
         assert_eq!(app.settings().unwrap().attack, 1);
-    }
-}
-
-fn recover_startup_window(mut viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
-    let [min_width, min_height] = MIN_WINDOW_SIZE;
-    if viewport.inner_size.is_some_and(|size| {
-        // Windows converts saved physical pixels back to logical points at the current DPI.
-        let (width, height) = (size.x.round(), size.y.round());
-        !width.is_finite()
-            || !height.is_finite()
-            || width < min_width
-            || height < min_height
-            || (width == min_width && height == min_height)
-    }) {
-        viewport.inner_size = Some(DEFAULT_WINDOW_SIZE.into());
-        viewport.position = None;
-    }
-    viewport
-}
-
-fn main() -> eframe::Result<()> {
-    if unsafe { IsUserAnAdmin() } == 0 {
-        startup_message("请通过 Windows 用户账户控制提示，以管理员身份运行工具箱。");
-        return Ok(());
-    }
-    let _instance = match instance::Instance::acquire() {
-        Ok(Some(instance)) => instance,
-        Ok(None) => {
-            startup_message(
-                "已有工具箱在运行。请关闭原窗口，或在托盘图标上右键选择「退出」，再打开本版。",
-            );
-            return Ok(());
-        }
-        Err(error) => {
-            startup_message(&format!("无法检查工具箱是否已在运行：{error}"));
-            return Ok(());
-        }
-    };
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/toolbox.png"))
-        .expect("embedded application icon must be a valid PNG");
-    updates::cleanup_replacement_backup();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_app_id("LvwanMutationToolbox")
-            .with_decorations(false)
-            .with_icon(icon.clone())
-            .with_inner_size(DEFAULT_WINDOW_SIZE)
-            .with_min_inner_size(MIN_WINDOW_SIZE),
-        window_builder: Some(Box::new(recover_startup_window)),
-        ..Default::default()
-    };
-    eframe::run_native(
-        WINDOW_TITLE,
-        options,
-        Box::new(|cc| {
-            let mut app = App::new(&cc.egui_ctx);
-            app.brand_icon = Some(cc.egui_ctx.load_texture(
-                "toolbox-brand",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [icon.width as usize, icon.height as usize],
-                    &icon.rgba,
-                ),
-                egui::TextureOptions::LINEAR,
-            ));
-            if let Some(storage) = cc.storage {
-                app.restore(&*storage);
-            }
-            app.detected_game_install = game_install::detect_offline();
-            match game_install::observe_running_directory(
-                Arc::clone(&app.remembered_game_directory),
-                cc.egui_ctx.clone(),
-            ) {
-                Ok(observer) => app.game_directory_observer = Some(observer),
-                Err(error) => {
-                    app.game_directory_error = Some(format!("无法自动监测游戏进程：{error}"));
-                }
-            }
-            if let Err(error) = shortcuts::create_desktop_shortcut() {
-                app.error = Some(format!("桌面快捷方式创建失败：{error}"));
-            }
-            if let Ok(handle) = cc.window_handle() {
-                if let RawWindowHandle::Win32(handle) = handle.as_raw() {
-                    match tray::Tray::install(
-                        handle.hwnd.get() as _,
-                        Arc::clone(&app.power_epoch),
-                        cc.egui_ctx.clone(),
-                    ) {
-                        Ok(tray) => app.tray = Some(tray),
-                        Err(error) => app.error = Some(format!("托盘初始化失败：{error}")),
-                    }
-                }
-            }
-            match overlay::Overlay::create(app.overlay_opacity) {
-                Ok(overlay) => app.overlay = Some(overlay),
-                Err(error) => {
-                    app.error
-                        .get_or_insert_with(|| format!("功能悬浮窗初始化失败：{error}"));
-                }
-            }
-            if app.auto_start_hotkeys {
-                app.start();
-            }
-            if !app.ignore_startup_cleanup {
-                app.scan_old_versions(true);
-            }
-            app.check_startup_update();
-            Ok(Box::new(app))
-        }),
-    )
-}
-
-fn startup_message(message: &str) {
-    let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain([0]).collect();
-    let message: Vec<u16> = message.encode_utf16().chain([0]).collect();
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            message.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
-        );
     }
 }

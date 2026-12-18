@@ -162,12 +162,13 @@ impl Spear {
     }
 
     fn cancel(&mut self) -> io::Result<()> {
-        if let Some((index, _)) = self.next.take() {
+        if let Some((index, _)) = self.next {
             if matches!(index, 1 | 3 | 5) {
                 send(&self.events[index..=index])?;
             }
-            self.cooldown_until = None;
+            self.next = None;
         }
+        self.cooldown_until = None;
         Ok(())
     }
 }

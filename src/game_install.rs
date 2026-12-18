@@ -177,7 +177,7 @@ fn common_install() -> Option<PathBuf> {
 
 pub fn choose_folder() -> io::Result<Option<PathBuf>> {
     unsafe {
-        check_com(CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32))?;
+        check_com(CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED))?;
         let result = folder_dialog();
         CoUninitialize();
         result

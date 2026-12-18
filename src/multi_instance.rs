@@ -353,8 +353,11 @@ fn create_data_junction(link: &Path, target: &Path) -> io::Result<()> {
     }
     let details: Vec<_> = output
         .stderr
-        .chunks_exact(2)
-        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
         .collect();
     let details = String::from_utf16_lossy(&details);
     let details = if details.trim().is_empty() {

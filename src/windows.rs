@@ -192,10 +192,6 @@ pub const VK_F: u32 = 0x46;
 static F_DOWN: AtomicBool = AtomicBool::new(false);
 static F_REPEAT: AtomicBool = AtomicBool::new(false);
 static F_PRESS_ID: AtomicUsize = AtomicUsize::new(0);
-// A consumed hotkey may not appear in the asynchronous key state. These
-// hold actions use the hook's down and up events to decide when to run.
-const HOOK_TRACKED_HOLDS: usize =
-    crate::macros::WHIP_ENABLED | crate::macros::WHIP_SWITCH_ENABLED | crate::macros::SPIN_ENABLED;
 static ENABLED: AtomicUsize = AtomicUsize::new(0);
 static TARGET_PID: AtomicUsize = AtomicUsize::new(0);
 static HELD: AtomicUsize = AtomicUsize::new(0);
@@ -282,6 +278,25 @@ fn handle_button(vk: u32, up: bool, foreground: bool) -> bool {
     ACTIVE.fetch_or(bit, Relaxed);
     PRESSED.fetch_or(bit, Relaxed);
     true
+}
+
+fn reconcile_buttons(enabled: usize, is_down: impl Fn(u32) -> bool) {
+    // Consumed presses never reach Windows' async key state. Wait for their
+    // hook key-up, even across focus changes, so auto-repeat isn't a new press.
+    let passed_through = HELD.load(Relaxed) & !CAPTURED.load(Relaxed);
+    if passed_through != 0 {
+        for (index, binding) in BINDINGS.iter().enumerate() {
+            let bit = 1 << index;
+            if passed_through & bit != 0 && !is_down(binding.load(Relaxed) as u32) {
+                HELD.fetch_and(!bit, Relaxed);
+            }
+        }
+    }
+    ACTIVE.fetch_and(enabled, Relaxed);
+    PRESSED.fetch_and(enabled, Relaxed);
+    if enabled & crate::macros::F_REPEAT_ENABLED == 0 {
+        F_REPEAT.store(false, Relaxed);
+    }
 }
 
 extern "system" fn keyboard_hook(code: i32, message: usize, data: isize) -> isize {
@@ -413,31 +428,8 @@ impl Hotkeys {
         while unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, 1) } != 0 {
             unsafe { DispatchMessageW(&message) };
         }
-        let mut physically_down = 0;
-        for (index, binding) in BINDINGS.iter().enumerate() {
-            let vk = binding.load(Relaxed) as i32;
-            if vk != 0 && unsafe { GetAsyncKeyState(vk) } < 0 {
-                physically_down |= 1 << index;
-            }
-        }
-        // Reconcile missed key-up messages, common when focus changes or input
-        // arrives through a remote-control layer.
-        let hook_routed = crate::macros::WHIP_NO_SLOW_ENABLED | crate::macros::PICKUP_ENABLED;
-        HELD.store(
-            (HELD.load(Relaxed) & hook_routed) | (physically_down & !hook_routed),
-            Relaxed,
-        );
-        CAPTURED.fetch_and(physically_down | hook_routed, Relaxed);
-        ACTIVE.fetch_and(
-            enabled & (physically_down | HOOK_TRACKED_HOLDS | hook_routed),
-            Relaxed,
-        );
-        PRESSED.fetch_and(enabled, Relaxed);
-        if enabled & crate::macros::F_REPEAT_ENABLED == 0 {
-            F_REPEAT.store(false, Relaxed);
-        }
-        SPACE_DOWN.store(usize::from(unsafe { GetAsyncKeyState(0x20) } < 0), Relaxed);
-        LEFT_DOWN.store(unsafe { GetAsyncKeyState(1) } < 0, Relaxed);
+        // Only the hooks distinguish physical takeover from our own jump/jet.
+        reconcile_buttons(enabled, |vk| unsafe { GetAsyncKeyState(vk as i32) } < 0);
         ACTIVE.load(Relaxed)
     }
 
@@ -460,6 +452,9 @@ impl Hotkeys {
 
     pub fn f_down(&self) -> bool {
         F_DOWN.load(Relaxed)
+            && !BINDINGS.iter().enumerate().any(|(index, binding)| {
+                CAPTURED.load(Relaxed) & (1 << index) != 0 && binding.load(Relaxed) == VK_F as usize
+            })
     }
 
     pub fn space_down(&self) -> bool {
@@ -504,6 +499,34 @@ fn clear_bindings() {
 mod tests {
     use super::*;
 
+    static INPUT_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn consumed_hotkeys_hold_until_release_without_retriggering() {
+        let _guard = INPUT_STATE.lock().unwrap();
+        for (index, binding) in BINDINGS.iter().enumerate() {
+            let bit = 1 << index;
+            binding.store(71, Relaxed);
+            ENABLED.store(bit, Relaxed);
+            assert!(handle_button(71, false, true));
+            reconcile_buttons(bit, |_| false);
+            assert_eq!(ACTIVE.load(Relaxed), bit);
+            assert_eq!(PRESSED.swap(0, Relaxed), bit);
+            assert!(handle_button(71, false, true));
+            assert_eq!(PRESSED.load(Relaxed), 0);
+            reconcile_buttons(0, |_| false);
+            assert_eq!(ACTIVE.load(Relaxed), 0);
+            assert!(handle_button(71, false, true));
+            assert_eq!(PRESSED.load(Relaxed), 0);
+            assert!(handle_button(71, true, false));
+            assert!(handle_button(71, false, true));
+            assert_eq!(PRESSED.load(Relaxed), bit);
+            assert!(handle_button(71, true, true));
+            assert_eq!(ACTIVE.load(Relaxed), 0);
+            clear_bindings();
+        }
+    }
+
     #[test]
     fn hook_watch_refreshes_only_after_consecutive_unanswered_input_samples() {
         let mut watch = HookWatch::new();
@@ -520,6 +543,7 @@ mod tests {
 
     #[test]
     fn disabled_features_pass_through_and_existing_presses_keep_their_routing() {
+        let _guard = INPUT_STATE.lock().unwrap();
         BINDINGS[0].store(71, Relaxed);
         BINDINGS[1].store(72, Relaxed);
         ENABLED.store(2, Relaxed);

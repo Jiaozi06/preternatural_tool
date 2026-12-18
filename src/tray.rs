@@ -39,7 +39,8 @@ impl Tray {
         let taskbar_created = wide("TaskbarCreated");
         let state = Box::new(TrayState {
             window: Cell::new(window),
-            icon: unsafe { LoadIconW(GetModuleHandleW(null()), 1usize as *const u16) },
+            // MAKEINTRESOURCEW(1) identifies the icon compiled by winresource.
+            icon: unsafe { LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1)) },
             visible: Cell::new(false),
             taskbar_created: unsafe { RegisterWindowMessageW(taskbar_created.as_ptr()) },
             exiting: Cell::new(false),

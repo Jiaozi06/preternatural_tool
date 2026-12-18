@@ -10,17 +10,17 @@ fn main() -> std::io::Result<()> {
             .set_manifest_file(MANIFEST)
             .set(
                 "ProductName",
-                concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©️Jiaozi"),
+                concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi"),
             )
             .set(
                 "FileDescription",
-                concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©️Jiaozi"),
+                concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi"),
             )
             .set(
                 "OriginalFilename",
                 concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), ".exe"),
             )
-            .set("LegalCopyright", "©️ Jiaozi");
+            .set("LegalCopyright", "©Jiaozi");
         resource.compile()?;
     }
     Ok(())

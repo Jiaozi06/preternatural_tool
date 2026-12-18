@@ -15,6 +15,7 @@ const API_PATH: &str = "/Jiaozi06/preternatural_tool/main/update.json";
 const MIRROR_PATH: &str =
     "/https://raw.githubusercontent.com/Jiaozi06/preternatural_tool/main/update.json";
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+const USER_AGENT: &str = concat!("LvwanMutationToolbox/", env!("CARGO_PKG_VERSION"));
 
 #[derive(serde::Deserialize, Clone)]
 pub struct OnlineManifest {
@@ -65,7 +66,7 @@ pub fn download_update(url: &str, version: &str) -> Result<(), String> {
     } else {
         return Err("下载地址不是受支持的 GitHub 源".into());
     };
-    let body = request_download(&host, &path).map_err(|error| error.to_string())?;
+    let body = request_download(host, &path).map_err(|error| error.to_string())?;
     if body.len() < 2 || body.len() > 150 * 1024 * 1024 || body[..2] != *b"MZ" {
         return Err("下载内容不是有效的 Windows 程序".into());
     }
@@ -227,7 +228,7 @@ fn toolbox_version(path: &Path) -> Option<String> {
 }
 
 fn request_download(host: &str, path: &str) -> io::Result<Vec<u8>> {
-    let agent = wide("LvwanMutationToolbox/1.3.4");
+    let agent = wide(USER_AGENT);
     let host = wide(host);
     let verb = wide("GET");
     let path = wide(path);
@@ -314,12 +315,12 @@ fn request_manifest(mirror: bool) -> io::Result<OnlineManifest> {
     } else {
         ("raw.githubusercontent.com", API_PATH)
     };
-    let agent = wide("LvwanMutationToolbox/1.3.4");
+    let agent = wide(USER_AGENT);
     let host = wide(host);
     let verb = wide("GET");
     let path = wide(path);
     let version = wide("HTTP/1.1");
-    let headers = wide("Accept: application/json\r\nUser-Agent: LvwanMutationToolbox/1.3.4\r\n");
+    let headers = wide("Accept: application/json\r\n");
 
     unsafe {
         let session = Handle::from_raw(
@@ -436,10 +437,23 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
                 .find(|ordering| !ordering.is_eq())
                 .is_some_and(|ordering| ordering.is_gt())
         }
-        _ => remote != current,
+        _ => false,
     }
 }
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_comparison_ignores_invalid_and_equivalent_versions() {
+        assert!(is_newer("1.6.10", "1.6.9"));
+        assert!(!is_newer("1.6", "1.6.0"));
+        assert!(!is_newer("1.6.7", "1.6.8"));
+        assert!(!is_newer("bad", "1.6.7"));
+    }
 }

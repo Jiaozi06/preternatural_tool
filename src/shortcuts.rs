@@ -51,7 +51,7 @@ fn write_desktop_shortcut(
     executable: &std::path::Path,
     shortcut: &std::path::Path,
 ) -> io::Result<()> {
-    let initialized = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) };
+    let initialized = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
     if initialized < 0 && initialized != RPC_E_CHANGED_MODE {
         return Err(io::Error::other(format!(
             "初始化快捷方式组件失败：HRESULT 0x{:08X}",

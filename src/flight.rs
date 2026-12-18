@@ -299,6 +299,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jump_waits_for_release_unless_the_user_takes_over() {
+        let mut flight = QuickFlight::new(b'7' as u32, 120, 100, None).unwrap();
+        let now = Instant::now();
+        flight.stage = Some(Stage::Step(Step::ReleaseJump, now + JUMP_HOLD));
+        flight
+            .update(true, false, false, false, false, now)
+            .unwrap();
+        assert!(matches!(
+            flight.stage,
+            Some(Stage::Step(Step::ReleaseJump, _))
+        ));
+        flight.update(true, false, true, false, false, now).unwrap();
+        assert!(matches!(flight.stage, Some(Stage::HoldingJet)));
+        flight
+            .update(true, false, true, false, false, now + SPACE_TAKEOVER)
+            .unwrap();
+        assert!(flight.space_control);
+        flight
+            .update(true, false, false, true, true, now + SPACE_TAKEOVER)
+            .unwrap();
+        assert!(flight.active() && flight.manual_left);
+        flight
+            .update(true, false, false, false, false, now + SPACE_TAKEOVER)
+            .unwrap();
+        assert!(!flight.active());
+    }
+
+    #[test]
     fn direction_jitter_draws_fresh_values_within_the_configured_range() {
         assert_eq!(random_extra(0).unwrap(), 0);
         let samples: Vec<_> = (0..64).map(|_| random_extra(30).unwrap()).collect();

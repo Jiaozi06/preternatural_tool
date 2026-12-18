@@ -1,6 +1,6 @@
 use crate::macros::{
-    PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED, SPEAR_ENABLED, SPIN_ENABLED, WHIP_ENABLED,
-    WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
+    F_REPEAT_ENABLED, PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED, SPEAR_ENABLED, SPIN_ENABLED,
+    WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
 };
 use crate::processes::ForegroundTarget;
 use std::cell::{Cell, RefCell};
@@ -15,8 +15,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WIDTH: i32 = 154;
 const ROW: i32 = 23;
 const HEADING: i32 = 32;
-const FEATURES: [(&str, usize); 8] = [
+const FEATURES: [(&str, usize); 9] = [
     ("快捷拾取", PICKUP_ENABLED),
+    ("长按 F 连点", F_REPEAT_ENABLED),
     ("长枪瞬切", SPEAR_ENABLED),
     ("双鞭", WHIP_ENABLED),
     ("鞭子瞬切", WHIP_SWITCH_ENABLED),
@@ -167,22 +168,23 @@ impl OverlayState {
         let y = (work.top + (work.bottom - work.top) * 2 / 3 - HEIGHT / 2)
             .min((work.bottom - HEIGHT).max(work.top))
             .max(work.top);
-        if !self.visible.get() || self.position.get() != (x, y) {
-            if unsafe {
-                SetWindowPos(
-                    window,
-                    HWND_TOPMOST,
-                    x,
-                    y,
-                    WIDTH,
-                    HEIGHT,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )
-            } != 0
-            {
-                self.position.set((x, y));
-                self.visible.set(true);
-            }
+        if self.visible.get() && self.position.get() == (x, y) {
+            return;
+        }
+        if unsafe {
+            SetWindowPos(
+                window,
+                HWND_TOPMOST,
+                x,
+                y,
+                WIDTH,
+                HEIGHT,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        } != 0
+        {
+            self.position.set((x, y));
+            self.visible.set(true);
         }
     }
 }

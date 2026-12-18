@@ -182,9 +182,8 @@ impl WhipSwitch {
         if let Some((index @ (1 | 3 | 5), _)) = self.next {
             send(&self.events[index..=index])?;
         }
-        if self.next.take().is_some() {
-            self.cooldown_until = None;
-        }
+        self.next = None;
+        self.cooldown_until = None;
         Ok(())
     }
 }
