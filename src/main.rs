@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dashboard;
+mod diagnostics;
 mod flight;
 mod game_install;
+mod guns;
 mod instance;
 mod macros;
 mod multi_instance;
@@ -18,8 +21,8 @@ use egui_phosphor::regular as icons;
 use flight::{DEFAULT_JET_DELAY_MS, DEFAULT_SIDE_MS};
 use macros::{
     keyboard_key, Settings, DEFAULT_DELAYS, DEFAULT_PICKUP_INTERVAL_MS, DEFAULT_SWITCH_COOLDOWN_MS,
-    F_REPEAT_ENABLED, PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED, SPEAR_ENABLED, SPIN_ENABLED,
-    WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
+    F_REPEAT_ENABLED, GUN_ENABLED, PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED, SPEAR_ENABLED,
+    SPIN_ENABLED, WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::PathBuf;
@@ -33,25 +36,38 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND,
 };
 
-const ACCENT: Color32 = Color32::from_rgb(103, 224, 189);
+const ACCENT: Color32 = Color32::from_rgb(101, 225, 196);
 const ACCENT_TEXT: Color32 = Color32::from_rgb(12, 30, 26);
-const BACKGROUND: Color32 = Color32::from_rgb(24, 28, 35);
-const EDITOR_BACKGROUND: Color32 = Color32::from_rgb(28, 33, 41);
-const SIDEBAR: Color32 = Color32::from_rgb(17, 21, 28);
-const SURFACE: Color32 = Color32::from_rgb(34, 39, 49);
-const INPUT_BACKGROUND: Color32 = Color32::from_rgb(21, 26, 34);
-const CONTROL: Color32 = Color32::from_rgb(43, 50, 63);
-const CONTROL_HOVER: Color32 = Color32::from_rgb(52, 62, 77);
-const CONTROL_ACTIVE: Color32 = Color32::from_rgb(37, 66, 64);
-const BORDER: Color32 = Color32::from_rgb(57, 65, 81);
+const BACKGROUND: Color32 = Color32::from_rgb(20, 25, 33);
+const EDITOR_BACKGROUND: Color32 = Color32::from_rgb(24, 30, 39);
+const SIDEBAR: Color32 = Color32::from_rgb(16, 21, 29);
+const SURFACE: Color32 = Color32::from_rgb(31, 38, 49);
+const INPUT_BACKGROUND: Color32 = Color32::from_rgb(19, 25, 34);
+const CONTROL: Color32 = Color32::from_rgb(40, 50, 64);
+const CONTROL_HOVER: Color32 = Color32::from_rgb(48, 61, 76);
+const CONTROL_ACTIVE: Color32 = Color32::from_rgb(30, 61, 61);
+const BORDER: Color32 = Color32::from_rgb(54, 65, 82);
+const DIVIDER: Color32 = Color32::from_rgb(44, 54, 68);
+const BLUE: Color32 = Color32::from_rgb(128, 188, 255);
+const CORAL: Color32 = Color32::from_rgb(255, 158, 129);
+const LILAC: Color32 = Color32::from_rgb(183, 163, 255);
 const TEXT: Color32 = Color32::from_rgb(238, 242, 250);
-const WINDOW_TITLE: &str = concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi");
-const DEFAULT_WINDOW_SIZE: [f32; 2] = [850.0, 690.0];
-const MIN_WINDOW_SIZE: [f32; 2] = [650.0, 490.0];
+const INPUT_TEST: bool = cfg!(feature = "input-test");
+const WINDOW_TITLE: &str = if INPUT_TEST {
+    concat!(
+        "绿玩变异工具箱 v",
+        env!("CARGO_PKG_VERSION"),
+        " 切枪增强-空格开火测试版 ©Jiaozi"
+    )
+} else {
+    concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi")
+};
+const DEFAULT_WINDOW_SIZE: [f32; 2] = [1060.0, 790.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [800.0, 580.0];
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MUTED: Color32 = Color32::from_rgb(165, 176, 195);
-const FIELD_WIDTH: f32 = 136.0;
-const FIELD_HEIGHT: f32 = 30.0;
+const FIELD_WIDTH: f32 = 156.0;
+const FIELD_HEIGHT: f32 = 36.0;
 const WINDOW_FIELD_WIDTH: f32 = 246.0;
 const SLOTS: [u8; 7] = [7, 1, 2, 3, 4, 5, 6];
 const SETTINGS_KEY: &str = "macro-settings";
@@ -103,8 +119,9 @@ impl Worker {
         let worker_cooldown = Arc::clone(&cooldown);
         let (sender, events) = mpsc::channel();
         let thread = thread::Builder::new()
-            .name("hotkeys".into())
+            .name("macro-worker".into())
             .spawn(move || {
+                let _recorder = diagnostics::Recorder::start();
                 while !worker_stop.load(Ordering::Relaxed) {
                     let epoch = power_epoch.load(Ordering::Relaxed);
                     if epoch & 1 != 0 {
@@ -159,6 +176,7 @@ impl Drop for Worker {
 
 struct App {
     brand_icon: Option<egui::TextureHandle>,
+    landscape: Option<egui::TextureHandle>,
     multi_instance: multi_instance::Manager,
     pickup: Binding,
     pickup_enabled: bool,
@@ -204,6 +222,12 @@ struct App {
     spin_enabled: bool,
     spin_pixels: u32,
     whip_no_slow: Binding,
+    gun_key: Binding,
+    gun_enabled: bool,
+    gun_slots: Vec<u8>,
+    gun_delay_ms: u32,
+    gun_cooldown_ms: u32,
+    gun_auto_attack: bool,
     whip_no_slow_enabled: bool,
     revolver_slot: u8,
     whip_no_slow_charge_ms: u32,
@@ -255,6 +279,15 @@ enum Page {
 }
 
 impl Page {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Pickup => BLUE,
+            Self::Battle => CORAL,
+            Self::Flight => LILAC,
+            _ => ACCENT,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Home => "首页",
@@ -289,6 +322,7 @@ enum HotkeyField {
     WhipSwitch,
     Spin,
     WhipNoSlow,
+    Gun,
     Attack,
 }
 
@@ -304,6 +338,7 @@ impl HotkeyField {
             Self::WhipSwitch => "鞭子瞬切",
             Self::Spin => "转圈圈",
             Self::WhipNoSlow => "卡鞭子无减速",
+            Self::Gun => "循环切枪",
             Self::Attack => "攻击键",
         }
     }
@@ -416,7 +451,21 @@ struct SavedSettings {
     #[serde(default)]
     whip_no_slow: SavedWhipNoSlow,
     #[serde(default)]
+    gun_cycle: Option<SavedGuns>,
+    #[serde(default)]
     update_mirror: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedGuns {
+    key: u32,
+    enabled: bool,
+    slots: Vec<u8>,
+    delay_ms: u32,
+    #[serde(default = "default_gun_cooldown_ms")]
+    cooldown_ms: u32,
+    #[serde(default)]
+    auto_attack: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -447,6 +496,10 @@ impl Default for SavedWhipNoSlow {
 
 fn default_switch_cooldown_ms() -> u32 {
     DEFAULT_SWITCH_COOLDOWN_MS
+}
+
+fn default_gun_cooldown_ms() -> u32 {
+    350
 }
 
 fn default_whip_equip_ms() -> u32 {
@@ -631,12 +684,19 @@ impl App {
             spin_enabled: true,
             spin_pixels: 8,
             whip_no_slow: DEFAULT_WHIP_NO_SLOW,
+            gun_key: Binding::UNBOUND,
+            gun_enabled: false,
+            gun_slots: vec![1, 2],
+            gun_delay_ms: 150,
+            gun_cooldown_ms: default_gun_cooldown_ms(),
+            gun_auto_attack: false,
             whip_no_slow_enabled: no_slow.enabled,
             revolver_slot: no_slow.slot,
             whip_no_slow_charge_ms: no_slow.charge_ms,
             revolver_wait_ms: no_slow.revolver_wait_ms,
             page: Page::Home,
             brand_icon: None,
+            landscape: None,
             target_path: String::new(),
             target_title: String::new(),
             custom_game_directory: None,
@@ -676,16 +736,7 @@ impl App {
     fn settings(&self) -> Result<Settings, &str> {
         let pickup = self.pickup.code;
         let spear = self.spear.code;
-        let bindings = [
-            pickup,
-            spear,
-            self.quick.code,
-            self.side.code,
-            self.whip.code,
-            self.whip_switch.code,
-            self.spin.code,
-            self.whip_no_slow.code,
-        ];
+        let bindings = self.trigger_bindings().map(|(_, key)| key.code);
         if bindings
             .iter()
             .enumerate()
@@ -746,6 +797,11 @@ impl App {
             spin: self.spin.code,
             spin_pixels: self.spin_pixels,
             whip_no_slow: self.whip_no_slow.code,
+            gun_key: self.gun_key.code,
+            gun_slots: self.gun_slots.clone(),
+            gun_delay_ms: self.gun_delay_ms,
+            gun_cooldown_ms: self.gun_cooldown_ms,
+            gun_auto_attack: self.gun_auto_attack,
             revolver_slot: u32::from(b'0' + self.revolver_slot),
             whip_no_slow_charge_ms: self.whip_no_slow_charge_ms,
             revolver_wait_ms: self.revolver_wait_ms,
@@ -760,6 +816,10 @@ impl App {
     }
 
     fn apply_feature_parameters(&mut self, saved: &SavedSettings) {
+        if let Some(guns) = &saved.gun_cycle {
+            self.gun_delay_ms = guns.delay_ms.min(60_000);
+            self.gun_cooldown_ms = guns.cooldown_ms.min(60_000);
+        }
         self.pickup_interval_ms = saved.pickup_interval_ms.max(1);
         self.delays = saved.delays;
         self.delays[2] = self.delays[2].max(20);
@@ -878,6 +938,21 @@ impl App {
             false,
         );
         self.whip_no_slow_enabled = no_slow.enabled;
+        if let Some(guns) = saved.gun_cycle {
+            self.gun_key = Binding::from_code(guns.key)
+                .filter(|key| {
+                    key.code != 1
+                        && !self.trigger_bindings().iter().any(|(field, other)| {
+                            *field != HotkeyField::Gun && other.code == key.code
+                        })
+                })
+                .unwrap_or(Binding::UNBOUND);
+            self.gun_enabled = guns.enabled && guns::valid_slots(&guns.slots);
+            self.gun_auto_attack = guns.auto_attack;
+            if guns::valid_slots(&guns.slots) {
+                self.gun_slots = guns.slots;
+            }
+        }
         self.quick_enabled = flight.quick_enabled;
         self.side_enabled = flight.side_enabled;
         self.quick_carry_enabled = flight.quick_carry_enabled;
@@ -911,6 +986,7 @@ impl App {
             | (usize::from(self.whip_switch_enabled) * WHIP_SWITCH_ENABLED)
             | (usize::from(self.spin_enabled) * SPIN_ENABLED)
             | (usize::from(self.whip_no_slow_enabled) * WHIP_NO_SLOW_ENABLED)
+            | (usize::from(self.gun_enabled && self.gun_key.code != 0) * GUN_ENABLED)
     }
 
     fn start(&mut self) {
@@ -1139,6 +1215,7 @@ impl App {
             HotkeyField::WhipSwitch => self.whip_switch_enabled,
             HotkeyField::Spin => self.spin_enabled,
             HotkeyField::WhipNoSlow => self.whip_no_slow_enabled,
+            HotkeyField::Gun => self.gun_enabled,
         };
         if !enabled {
             self.listening = None;
@@ -1199,16 +1276,7 @@ impl App {
             self.error = Some("空格用于停止快速飞，请为飞行选择其他热键。".into());
             return false;
         }
-        let bindings = [
-            (HotkeyField::Pickup, self.pickup),
-            (HotkeyField::Spear, self.spear),
-            (HotkeyField::Quick, self.quick),
-            (HotkeyField::Side, self.side),
-            (HotkeyField::Whip, self.whip),
-            (HotkeyField::WhipSwitch, self.whip_switch),
-            (HotkeyField::Spin, self.spin),
-            (HotkeyField::WhipNoSlow, self.whip_no_slow),
-        ];
+        let bindings = self.trigger_bindings();
         self.listening = None;
         self.error = None;
         if !matches!(field, HotkeyField::Attack | HotkeyField::Carry) {
@@ -1228,6 +1296,20 @@ impl App {
         mouse_click
     }
 
+    fn trigger_bindings(&self) -> [(HotkeyField, Binding); 9] {
+        [
+            (HotkeyField::Pickup, self.pickup),
+            (HotkeyField::Spear, self.spear),
+            (HotkeyField::Quick, self.quick),
+            (HotkeyField::Side, self.side),
+            (HotkeyField::Whip, self.whip),
+            (HotkeyField::WhipSwitch, self.whip_switch),
+            (HotkeyField::Spin, self.spin),
+            (HotkeyField::WhipNoSlow, self.whip_no_slow),
+            (HotkeyField::Gun, self.gun_key),
+        ]
+    }
+
     fn binding_mut(&mut self, field: HotkeyField) -> &mut Binding {
         match field {
             HotkeyField::Pickup => &mut self.pickup,
@@ -1239,6 +1321,7 @@ impl App {
             HotkeyField::WhipSwitch => &mut self.whip_switch,
             HotkeyField::Spin => &mut self.spin,
             HotkeyField::WhipNoSlow => &mut self.whip_no_slow,
+            HotkeyField::Gun => &mut self.gun_key,
             HotkeyField::Attack => &mut self.attack,
         }
     }
@@ -1303,6 +1386,8 @@ impl App {
             HotkeyField::WhipSwitch => self.whip_switch.label,
             HotkeyField::Spin => self.spin.label,
             HotkeyField::WhipNoSlow => self.whip_no_slow.label,
+            HotkeyField::Gun if self.gun_key.code == 0 => "点击设置",
+            HotkeyField::Gun => self.gun_key.label,
             HotkeyField::Attack => self.attack.label,
         };
         let button = if listening {
@@ -1310,7 +1395,9 @@ impl App {
                 .fill(Color32::from_rgb(38, 67, 66))
                 .stroke(Stroke::new(1.0_f32, ACCENT))
         } else {
-            egui::Button::new(label)
+            egui::Button::new(RichText::new(label).color(ACCENT))
+                .fill(CONTROL_ACTIVE)
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 99, 93)))
         };
         let response =
             ui.add_sized(field_size(), button)
@@ -1328,13 +1415,14 @@ impl App {
         }
     }
 
-    fn battle_settings(&mut self, ui: &mut egui::Ui) {
+    fn battle_settings(&mut self, ui: &mut egui::Ui, jump: Option<usize>) {
+        jump_here(ui, jump, 0);
         card(ui, |ui| {
             feature_header(ui, icons::CROSSHAIR, "长枪瞬切", &mut self.spear_enabled);
             if !self.spear_enabled {
                 return;
             }
-            ui.colored_label(MUTED, "按一次执行一轮：攻击 → 切换位 → 武器位");
+            feature_hint(ui, "按一次热键，攻击后切到物品位，再切回武器位。");
             ui.add_space(4.0);
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 row(ui, "瞬切热键", |ui| {
@@ -1382,12 +1470,13 @@ impl App {
             });
         });
         ui.add_space(12.0);
+        jump_here(ui, jump, 1);
         card(ui, |ui| {
             feature_header(ui, icons::STACK, "双鞭", &mut self.whip_enabled);
             if !self.whip_enabled {
                 return;
             }
-            ui.colored_label(MUTED, "按住热键，从一鞭开始交替蓄力，松手停止。");
+            feature_hint(ui, "按住热键，从一鞭开始交替蓄力，松手停止。");
             ui.add_space(4.0);
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 row(ui, "双鞭热键", |ui| {
@@ -1437,7 +1526,7 @@ impl App {
             if !self.whip_no_slow_enabled {
                 return;
             }
-            ui.colored_label(MUTED, "手持长枪，然后按一次热键。");
+            feature_hint(ui, "手持长枪，然后按一次热键。");
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 row(ui, "热键", |ui| {
                     self.hotkey_button(ui, HotkeyField::WhipNoSlow)
@@ -1470,6 +1559,99 @@ impl App {
         });
     }
 
+    fn gun_settings(&mut self, ui: &mut egui::Ui) {
+        let was_open = self.gun_enabled;
+        card(ui, |ui| {
+            feature_header(ui, icons::REPEAT, "循环切枪", &mut self.gun_enabled);
+            if !self.gun_enabled {
+                return;
+            }
+            feature_hint(
+                ui,
+                "从第一把枪开始，每按一次热键开一枪，延迟后切到下一把，按顺序循环。",
+            );
+            ui.add_enabled_ui(self.worker.is_none(), |ui| {
+                row(ui, "开枪热键", |ui| {
+                    self.hotkey_button(ui, HotkeyField::Gun)
+                });
+                row(ui, "携带枪数", |ui| {
+                    let count = self.gun_slots.len();
+                    dropdown(ui, "gun_count", &format!("{count} 把"), FIELD_WIDTH, |ui| {
+                        for n in 2..=SLOTS.len() {
+                            let option = egui::Button::new(format!("{n} 把")).selected(n == count);
+                            if ui
+                                .add_sized([ui.available_width(), FIELD_HEIGHT], option)
+                                .clicked()
+                            {
+                                guns::resize(&mut self.gun_slots, n);
+                                ui.memory_mut(|mem| mem.close_popup());
+                            }
+                        }
+                    });
+                });
+                row(ui, "开枪后切换延迟", |ui| {
+                    ui.add_sized(
+                        field_size(),
+                        egui::DragValue::new(&mut self.gun_delay_ms)
+                            .suffix(" ms")
+                            .range(0..=60_000),
+                    );
+                });
+                row(ui, "循环冷却", |ui| {
+                    ui.add_sized(
+                        field_size(),
+                        egui::DragValue::new(&mut self.gun_cooldown_ms)
+                            .suffix(" ms")
+                            .range(0..=60_000),
+                    )
+                    .on_hover_text("每次完成切枪动作后，等待这段时间再接受下一次自动攻击。");
+                });
+                option_switch(ui, "按住热键自动攻击并循环切枪", &mut self.gun_auto_attack);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("枪位顺序");
+                    ui.label(
+                        RichText::new("主键盘数字 · 选择已用枪位可交换顺序")
+                            .size(13.)
+                            .color(MUTED),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    let count = self.gun_slots.len();
+                    let width = ((ui.available_width() - (count - 1) as f32 * 22.) / count as f32)
+                        .min(110.)
+                        .floor();
+                    for i in 0..count {
+                        if i != 0 {
+                            ui.add_sized(
+                                [16., FIELD_HEIGHT],
+                                egui::Label::new(
+                                    RichText::new(icons::ARROW_RIGHT)
+                                        .font(icon_font(15.))
+                                        .color(MUTED),
+                                ),
+                            );
+                        }
+                        let mut slot = self.gun_slots[i];
+                        slot_dropdown(ui, &format!("gun_slot_{i}"), &mut slot, width);
+                        if slot != self.gun_slots[i] {
+                            guns::assign(&mut self.gun_slots, i, slot);
+                        }
+                    }
+                });
+            });
+            ui.label(
+                RichText::new("手动点击左键、切出游戏或显示系统光标时，取消切换并重置顺序。")
+                    .size(13.)
+                    .color(MUTED),
+            );
+        });
+        if !was_open && self.gun_enabled {
+            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        }
+    }
+
     fn whip_switch_settings(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             feature_header(
@@ -1481,7 +1663,7 @@ impl App {
             if !self.whip_switch_enabled {
                 return;
             }
-            ui.colored_label(MUTED, "先装备鞭子，再按住热键循环。");
+            feature_hint(ui, "先装备鞭子，再按住热键循环。");
             ui.add_space(4.0);
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 row(ui, "鞭子瞬切热键", |ui| {
@@ -1531,7 +1713,7 @@ impl App {
             if !self.quick_enabled {
                 return;
             }
-            ui.colored_label(MUTED, "按热键起飞。按住左键或长按空格接管，松开结束。");
+            feature_hint(ui, "按热键起飞。按住左键或长按空格接管，松开结束。");
             ui.add_space(4.0);
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 row(ui, "快速飞热键", |ui| {
@@ -1552,46 +1734,67 @@ impl App {
                         egui::DragValue::new(&mut self.jet_delay_ms).suffix(" ms"),
                     );
                 });
-                row(ui, "秒飞时抱人", |ui| {
-                    ui.checkbox(&mut self.quick_carry_enabled, "启用");
-                });
+                option_switch(ui, "起飞时抱人", &mut self.quick_carry_enabled);
                 if self.quick_carry_enabled {
                     row(ui, "抱人键", |ui| {
                         self.hotkey_button(ui, HotkeyField::Carry)
                     });
                 }
-                row(ui, "快速飞时自动左右飞", |ui| {
-                    ui.checkbox(&mut self.quick_auto_side, "持续到接管结束");
-                });
-                ui.add_enabled_ui(self.quick_auto_side, |ui| {
-                    ui.label(RichText::new("起飞分段速度").strong());
-                    ui.colored_label(MUTED, "按起飞后的时间切换 A/D 单边持续时间。");
+                option_switch(ui, "自动左右飞，持续到接管结束", &mut self.quick_auto_side);
+                if self.quick_auto_side {
+                    ui.separator();
+                    row(ui, RichText::new("起飞分段速度").strong(), |ui| {
+                        if ui
+                            .add_sized(
+                                field_size(),
+                                egui::Button::new(icon_text(icons::PLUS, "添加分段", TEXT)),
+                            )
+                            .clicked()
+                        {
+                            let after_ms = self
+                                .side_segments
+                                .last()
+                                .map_or(3000, |s| s.after_ms.saturating_add(1000));
+                            self.side_segments.push(flight::SideSegment {
+                                after_ms,
+                                duration_ms: 400,
+                            });
+                        }
+                    });
                     let mut remove_segment = None;
                     for (index, segment) in self.side_segments.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
-                            ui.label(format!("第 {} 段：起飞后", index + 1));
-                            ui.add(egui::DragValue::new(&mut segment.after_ms).suffix(" ms"));
+                            ui.spacing_mut().item_spacing.x = 8.;
+                            let width = ((ui.available_width() - 142.) / 2.).floor().min(164.);
+                            ui.label("起飞后");
+                            ui.add_sized(
+                                [width, FIELD_HEIGHT],
+                                egui::DragValue::new(&mut segment.after_ms).suffix(" ms"),
+                            );
                             ui.label("每边");
-                            ui.add(egui::DragValue::new(&mut segment.duration_ms).suffix(" ms"));
-                            if ui.small_button("移除").clicked() {
-                                remove_segment = Some(index);
-                            }
+                            ui.add_sized(
+                                [width, FIELD_HEIGHT],
+                                egui::DragValue::new(&mut segment.duration_ms).suffix(" ms"),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if title_bar_button(
+                                        ui,
+                                        icons::TRASH,
+                                        "移除此分段",
+                                        Color32::from_rgb(148, 57, 68),
+                                    ) {
+                                        remove_segment = Some(index);
+                                    }
+                                },
+                            );
                         });
                     }
                     if let Some(index) = remove_segment {
                         self.side_segments.remove(index);
                     }
-                    if ui.small_button("＋ 添加分段").clicked() {
-                        let after_ms = self
-                            .side_segments
-                            .last()
-                            .map_or(3000, |segment| segment.after_ms.saturating_add(1000));
-                        self.side_segments.push(flight::SideSegment {
-                            after_ms,
-                            duration_ms: 400,
-                        });
-                    }
-                });
+                }
             });
         });
         ui.add_space(12.0);
@@ -1605,8 +1808,8 @@ impl App {
             if !self.side_enabled {
                 return;
             }
-            ui.colored_label(
-                MUTED,
+            feature_hint(
+                ui,
                 if self.side_toggle_mode {
                     "按下热键开始交替按 A 和 D，再按一次停止。"
                 } else {
@@ -1618,9 +1821,25 @@ impl App {
                 row(ui, "左右飞热键", |ui| {
                     self.hotkey_button(ui, HotkeyField::Side)
                 });
-                row(ui, "启动方式", |ui| {
-                    ui.selectable_value(&mut self.side_toggle_mode, false, "按住开启");
-                    ui.selectable_value(&mut self.side_toggle_mode, true, "按下切换");
+                row_with_width(ui, "启动方式", 186., |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        ui.spacing_mut().button_padding.x = 5.;
+                        for (mode, label) in [(false, "按住开启"), (true, "按下切换")] {
+                            let selected = self.side_toggle_mode == mode;
+                            let button =
+                                egui::Button::new(RichText::new(label).color(if selected {
+                                    ACCENT
+                                } else {
+                                    MUTED
+                                }))
+                                .selected(selected)
+                                .rounding(7.0);
+                            if ui.add_sized([91., FIELD_HEIGHT], button).clicked() {
+                                self.side_toggle_mode = mode;
+                            }
+                        }
+                    });
                 });
                 row(ui, "每边持续时间", |ui| {
                     ui.add_sized(
@@ -1650,10 +1869,7 @@ impl App {
             if !self.spin_enabled {
                 return;
             }
-            ui.colored_label(
-                MUTED,
-                "按住热键持续向右转；每次移动像素越大，视角转得越快。",
-            );
+            feature_hint(ui, "按住热键持续向右转。每次移动的像素越多，转得越快。");
             ui.add_space(4.0);
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 row(ui, "转圈圈热键", |ui| {
@@ -1673,7 +1889,7 @@ impl App {
 
     fn config_backup_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            ui.label(RichText::new("配置导入导出").size(19.0).strong());
+            section_title(ui, icons::ARROWS_LEFT_RIGHT, "配置导入导出");
             ui.horizontal(|ui| {
                 if ui.button("复制配置 JSON").clicked() {
                     let backup = ConfigBackup {
@@ -1752,61 +1968,6 @@ impl App {
         });
     }
 
-    fn home_page(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::none()
-            .fill(Color32::from_rgb(25, 47, 51))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(57, 96, 96)))
-            .rounding(14.0)
-            .inner_margin(22.0)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("绿玩变异工具箱").size(28.0).strong());
-                        ui.add_space(4.0);
-                        ui.colored_label(MUTED, "超自然行动组 · 热键与多开");
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(icon) = &self.brand_icon {
-                            ui.image((icon.id(), egui::Vec2::splat(70.0)));
-                        }
-                    });
-                });
-            });
-        ui.add_space(14.0);
-        card(ui, |ui| {
-            row(ui, RichText::new("目标游戏").strong(), |ui| {
-                if ui
-                    .add_sized(field_size(), egui::Button::new("打开设置"))
-                    .clicked()
-                {
-                    self.page = Page::Settings;
-                }
-            });
-            let target = if self.target_title.is_empty() {
-                if self.target_path.is_empty() {
-                    "请选择游戏窗口，热键将在所选窗口前台时生效。"
-                } else {
-                    self.target_path.as_str()
-                }
-            } else {
-                self.target_title.as_str()
-            };
-            ui.colored_label(MUTED, target);
-        });
-        ui.add_space(12.0);
-        card(ui, |ui| {
-            row(ui, RichText::new("多开").strong(), |ui| {
-                if ui
-                    .add_sized(field_size(), egui::Button::new("管理实例"))
-                    .clicked()
-                {
-                    self.page = Page::MultiInstance;
-                }
-            });
-            ui.colored_label(MUTED, "创建和管理共用游戏 Data 的实例。");
-        });
-    }
-
     fn effective_game_directory(&self) -> Option<(PathBuf, &'static str)> {
         let remembered = self.remembered_game_directory.lock().unwrap().clone();
         game_install::effective_directory(
@@ -1820,38 +1981,52 @@ impl App {
 
     fn game_directory_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
-            ui.label(RichText::new("游戏目录").size(19.0).strong());
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("自动定位").clicked() {
-                    self.custom_game_directory = None;
-                    if let Some(directory) = game_install::running_directory() {
-                        *self.remembered_game_directory.lock().unwrap() = Some(directory);
-                    }
-                    self.detected_game_install = game_install::detect_offline();
-                    self.game_directory_error = None;
-                }
-                if ui.button("自定义路径…").clicked() {
-                    match game_install::choose_folder() {
-                        Ok(Some(directory)) => {
-                            match game_install::normalize_game_directory(&directory) {
-                                Ok(directory) => {
-                                    self.custom_game_directory = Some(directory);
-                                    self.game_directory_error = None;
+            row_with_width(
+                ui,
+                section_label(icons::FOLDER_OPEN, "游戏目录"),
+                215.,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_sized([89., FIELD_HEIGHT], egui::Button::new("自动定位"))
+                            .clicked()
+                        {
+                            self.custom_game_directory = None;
+                            if let Some(directory) = game_install::running_directory() {
+                                *self.remembered_game_directory.lock().unwrap() = Some(directory);
+                            }
+                            self.detected_game_install = game_install::detect_offline();
+                            self.game_directory_error = None;
+                        }
+                        if ui
+                            .add_sized([116., FIELD_HEIGHT], egui::Button::new("自定义路径…"))
+                            .clicked()
+                        {
+                            match game_install::choose_folder() {
+                                Ok(Some(directory)) => {
+                                    match game_install::normalize_game_directory(&directory) {
+                                        Ok(directory) => {
+                                            self.custom_game_directory = Some(directory);
+                                            self.game_directory_error = None;
+                                        }
+                                        Err(error) => {
+                                            self.game_directory_error = Some(error.to_string())
+                                        }
+                                    }
                                 }
-                                Err(error) => self.game_directory_error = Some(error.to_string()),
+                                Ok(None) => {}
+                                Err(error) => {
+                                    self.game_directory_error =
+                                        Some(format!("无法打开目录选择器：{error}"));
+                                }
                             }
                         }
-                        Ok(None) => {}
-                        Err(error) => {
-                            self.game_directory_error =
-                                Some(format!("无法打开目录选择器：{error}"));
-                        }
-                    }
-                }
-                if self.custom_game_directory.is_some() {
-                    ui.colored_label(MUTED, "点「自动定位」可清除自定义路径");
-                }
-            });
+                    });
+                },
+            );
+            if self.custom_game_directory.is_some() {
+                ui.colored_label(MUTED, "点「自动定位」可清除自定义路径");
+            }
             if let Some((path, source)) = self.effective_game_directory() {
                 ui.label(path.to_string_lossy());
                 ui.colored_label(MUTED, format!("来源：{source}"));
@@ -1874,7 +2049,8 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        if self.online_manifest.is_none()
+        if !INPUT_TEST
+            && self.online_manifest.is_none()
             && self.update_receiver.is_none()
             && self.update_status.is_none()
         {
@@ -1916,7 +2092,7 @@ impl App {
                 .to_owned();
             row_with_width(
                 ui,
-                RichText::new("运行进程").size(19.0).strong(),
+                section_label(icons::DESKTOP, "目标窗口"),
                 WINDOW_FIELD_WIDTH,
                 |ui| {
                     ui.add_enabled_ui(self.worker.is_none(), |ui| {
@@ -1959,14 +2135,17 @@ impl App {
         ui.add_space(12.0);
         card(ui, |ui| {
             feature_header(ui, icons::MONITOR, "功能悬浮窗", &mut self.overlay_enabled);
-            ui.colored_label(MUTED, "启动热键后，在所选应用的屏幕左下侧显示功能状态。");
-            row(ui, "不透明度", |ui| {
+            if !self.overlay_enabled {
+                return;
+            }
+            feature_hint(ui, "启动热键后，在所选应用的屏幕左下侧显示功能状态。");
+            row_with_width(ui, "不透明度", 204., |ui| {
+                ui.spacing_mut().slider_width = 140.;
                 ui.add_sized(
-                    [FIELD_WIDTH, FIELD_HEIGHT],
+                    [204., FIELD_HEIGHT],
                     egui::Slider::new(&mut self.overlay_opacity, 20..=100).suffix("%"),
                 );
             });
-            ui.colored_label(MUTED, "数值越低越透明；设置会自动保存。");
         });
         ui.add_space(12.0);
         card(ui, |ui| {
@@ -1978,10 +2157,30 @@ impl App {
             );
         });
         ui.add_space(12.0);
+        card(ui, |ui| {
+            row(ui, section_label(icons::PULSE, "输入诊断"), |ui| {
+                if ui
+                    .add_sized(field_size(), egui::Button::new("复制日志路径"))
+                    .clicked()
+                {
+                    ui.ctx()
+                        .copy_text(diagnostics::path().to_string_lossy().into_owned());
+                }
+            });
+            ui.colored_label(
+                MUTED,
+                if diagnostics::failed() {
+                    "无法写入诊断日志，请检查本机日志目录的写入权限。"
+                } else {
+                    "启动热键后记录 ≥ 50 ms 的异常耗时，不记录按键内容或鼠标坐标。"
+                },
+            );
+        });
+        ui.add_space(12.0);
         self.config_backup_card(ui);
         ui.add_space(12.0);
         card(ui, |ui| {
-            row(ui, RichText::new("交流群").size(19.0).strong(), |ui| {
+            row(ui, section_label(icons::CLOUD, "交流群"), |ui| {
                 let mut label = egui::text::LayoutJob::default();
                 label.append(
                     icons::CLOUD,
@@ -2006,7 +2205,7 @@ impl App {
         ui.add_space(12.0);
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("在线更新与日志").size(19.0).strong());
+                ui.label(section_label(icons::CLOUD_ARROW_DOWN, "在线更新与日志"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("检查更新").clicked() {
                         self.fetch_online_manifest();
@@ -2168,6 +2367,14 @@ impl App {
                 charge_ms: self.whip_no_slow_charge_ms,
                 revolver_wait_ms: self.revolver_wait_ms,
             },
+            gun_cycle: Some(SavedGuns {
+                key: self.gun_key.code,
+                enabled: self.gun_enabled,
+                slots: self.gun_slots.clone(),
+                delay_ms: self.gun_delay_ms,
+                cooldown_ms: self.gun_cooldown_ms,
+                auto_attack: self.gun_auto_attack,
+            }),
             update_mirror: self.update_mirror,
             target_path: self.target_path.clone(),
             target_title: self.target_title.clone(),
@@ -2196,7 +2403,7 @@ fn window_controls(ui: &mut egui::Ui, enabled: bool) {
     let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
     ui.add_enabled_ui(enabled, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let close_hover = Color32::from_rgb(178, 50, 60);
+        let close_hover = Color32::from_rgb(193, 62, 78);
         if title_bar_button(ui, icons::X, "退出工具箱", close_hover) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ctx.request_repaint();
@@ -2206,10 +2413,10 @@ fn window_controls(ui: &mut egui::Ui, enabled: bool) {
         } else {
             (icons::SQUARE, "最大化")
         };
-        if title_bar_button(ui, icon, label, SURFACE) {
+        if title_bar_button(ui, icon, label, CONTROL) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
-        if title_bar_button(ui, icons::MINUS, "最小化到任务栏", SURFACE) {
+        if title_bar_button(ui, icons::MINUS, "最小化到任务栏", CONTROL) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
     });
@@ -2230,10 +2437,11 @@ fn title_bar_button(ui: &mut egui::Ui, icon: &str, label: &str, hover: Color32) 
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         widgets.inactive.bg_stroke = Stroke::NONE;
+        widgets.hovered.bg_stroke = Stroke::NONE;
         widgets.hovered.weak_bg_fill = hover;
         widgets.active.weak_bg_fill = hover.gamma_multiply(0.8);
         ui.add_sized(
-            [44.0, 34.0],
+            [38.0, 32.0],
             egui::Button::new(RichText::new(icon).font(icon_font(16.0)).color(TEXT)),
         )
         .on_hover_text(label)
@@ -2252,6 +2460,12 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ctx: &egui::Context) {
         if self
             .tray
             .as_ref()
@@ -2342,8 +2556,8 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::none()
                     .fill(SIDEBAR)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .inner_margin(egui::Margin::symmetric(24.0, 12.0)),
+                    .stroke(Stroke::new(1.0_f32, DIVIDER))
+                    .inner_margin(egui::Margin::symmetric(22.0, 13.0)),
             )
             .show(ctx, |ui| {
                 if let Some(error) = &self.error {
@@ -2354,11 +2568,11 @@ impl eframe::App for App {
                     let status = if self.running && self.enabled_mask() == 0 {
                         "功能已暂停"
                     } else if self.running {
-                        "运行中"
+                        "热键运行中"
                     } else if self.worker.is_some() {
                         "正在启动"
                     } else {
-                        "已停止"
+                        "热键已停止"
                     };
                     let (dot, _) =
                         ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
@@ -2367,8 +2581,25 @@ impl eframe::App for App {
                     } else {
                         MUTED
                     };
-                    ui.painter().circle_filled(dot.center(), 3.5, color);
-                    ui.label(status);
+                    ui.painter()
+                        .circle_filled(dot.center(), 7., color.gamma_multiply(0.13));
+                    ui.painter().circle_filled(dot.center(), 3.6, color);
+                    ui.colored_label(if self.running { color } else { TEXT }, status);
+                    if !self.target_title.is_empty() && ui.available_width() > 530. {
+                        ui.separator();
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width().min(490.) - 305., 34.),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&self.target_title).color(MUTED),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let active = self.worker.is_some();
                         let label = if active {
@@ -2376,9 +2607,11 @@ impl eframe::App for App {
                         } else {
                             "启动热键"
                         };
-                        let action = egui::Button::new(RichText::new(label).color(ACCENT_TEXT))
-                            .fill(ACCENT)
-                            .min_size(egui::vec2(106.0, 34.0));
+                        let action = footer_button(
+                            if active { icons::STOP } else { icons::PLAY },
+                            label,
+                            Some(if active { CORAL } else { ACCENT }),
+                        );
                         if ui
                             .add_enabled(!consumed_click && !modal_open, action)
                             .clicked()
@@ -2389,8 +2622,7 @@ impl eframe::App for App {
                                 self.start();
                             }
                         }
-                        let launch =
-                            egui::Button::new("启动游戏").min_size(egui::vec2(106.0, 34.0));
+                        let launch = footer_button(icons::GAME_CONTROLLER, "启动游戏", None);
                         if ui
                             .add_enabled(!consumed_click && !modal_open, launch)
                             .clicked()
@@ -2413,7 +2645,11 @@ impl eframe::App for App {
             });
 
         egui::SidePanel::left("navigation")
-            .exact_width(150.0)
+            .exact_width(if ctx.screen_rect().width() < 920. {
+                172.
+            } else {
+                196.
+            })
             .resizable(false)
             .frame(
                 egui::Frame::none()
@@ -2429,19 +2665,32 @@ impl eframe::App for App {
                 if modal_open || consumed_click {
                     ui.disable();
                 }
+                if ui.available_height() < 465. {
+                    ui.spacing_mut().item_spacing.y = 3.;
+                }
                 let brand = ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 40.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if let Some(icon) = &self.brand_icon {
-                            ui.image((icon.id(), egui::Vec2::splat(24.0)));
+                            ui.image((icon.id(), egui::Vec2::splat(32.0)));
                         }
-                        ui.label(RichText::new("绿玩变异工具箱").size(13.0).strong());
+                        ui.label(
+                            RichText::new("绿玩变异工具箱")
+                                .size(if ui.available_width() < 114. {
+                                    14.
+                                } else {
+                                    16.
+                                })
+                                .strong(),
+                        );
                     },
                 );
                 handle_window_drag(brand.response.interact(egui::Sense::click_and_drag()));
-                ui.add_space(14.0);
+                ui.add_space(5.0);
+                ui.separator();
+                ui.add_space(8.0);
                 for page in [
                     Page::Home,
                     Page::Pickup,
@@ -2452,8 +2701,21 @@ impl eframe::App for App {
                     navigation_item(ui, &mut self.page, page);
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.colored_label(MUTED, format!("v{CURRENT_VERSION} · ©Jiaozi"));
-                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!("  v{CURRENT_VERSION}   ·   ©Jiaozi"))
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                    if INPUT_TEST {
+                        ui.label(
+                            RichText::new("  切枪增强-空格开火测试版")
+                                .size(13.0)
+                                .color(ACCENT),
+                        );
+                    }
+                    ui.add_space(4.);
+                    ui.separator();
+                    ui.add_space(4.);
                     navigation_item(ui, &mut self.page, Page::Settings);
                 });
             });
@@ -2463,10 +2725,10 @@ impl eframe::App for App {
                 egui::Frame::none()
                     .fill(BACKGROUND)
                     .inner_margin(egui::Margin {
-                        left: 24.0,
-                        right: 24.0,
+                        left: 18.0,
+                        right: 18.0,
                         top: 10.0,
-                        bottom: 24.0,
+                        bottom: 16.0,
                     }),
             )
             .show(ctx, |ui| {
@@ -2474,24 +2736,32 @@ impl eframe::App for App {
                     egui::vec2(ui.available_width(), 40.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        let heading = ui.heading(RichText::new(self.page.title()).size(26.0));
+                        ui.add_space(4.);
+                        let heading =
+                            ui.heading(RichText::new(self.page.title()).size(22.0).strong());
                         if !consumed_click {
                             handle_window_drag(heading.interact(egui::Sense::click_and_drag()));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             window_controls(ui, !consumed_click);
-                            ui.add_space(8.0);
-                            if let Some(tray) = &self.tray {
-                                if ui
-                                    .add_enabled(
-                                        !consumed_click && !modal_open,
-                                        egui::Button::new("收起到托盘"),
-                                    )
-                                    .clicked()
-                                    && !tray.hide()
-                                {
-                                    self.error = Some("暂时无法在系统托盘显示图标。".into());
-                                }
+                            ui.add_space(2.0);
+                            ui.separator();
+                            if ui
+                                .add_enabled_ui(
+                                    self.tray.is_some() && !consumed_click && !modal_open,
+                                    |ui| {
+                                        title_bar_button(
+                                            ui,
+                                            icons::TRAY_ARROW_DOWN,
+                                            "收起到托盘",
+                                            CONTROL,
+                                        )
+                                    },
+                                )
+                                .inner
+                                && !self.tray.as_ref().is_some_and(tray::Tray::hide)
+                            {
+                                self.error = Some("暂时无法在系统托盘显示图标。".into());
                             }
                             let (_, drag) = ui.allocate_exact_size(
                                 ui.available_size(),
@@ -2506,13 +2776,27 @@ impl eframe::App for App {
                 if modal_open {
                     ui.disable();
                 }
-                ui.add_space(12.0);
+                ui.add_space(6.0);
                 egui::Frame::none()
                     .fill(EDITOR_BACKGROUND)
-                    .stroke(Stroke::new(1.0_f32, CONTROL))
-                    .rounding(12.0)
-                    .inner_margin(12.0)
+                    .stroke(Stroke::new(1.0_f32, DIVIDER))
+                    .rounding(15.0)
+                    .inner_margin(13.0)
                     .show(ui, |ui| {
+                        let jump = if self.page == Page::Battle && !consumed_click {
+                            quick_links(
+                                ui,
+                                &[
+                                    self.spear_enabled,
+                                    self.whip_enabled,
+                                    self.whip_switch_enabled,
+                                    self.whip_no_slow_enabled,
+                                    self.gun_enabled && self.gun_key.code != 0,
+                                ],
+                            )
+                        } else {
+                            None
+                        };
                         egui::ScrollArea::vertical()
                             .id_salt(self.page.title())
                             .auto_shrink([false; 2])
@@ -2524,11 +2808,16 @@ impl eframe::App for App {
                                         Page::Settings => return self.settings_page(ui),
                                         Page::MultiInstance => return self.multi_instance_page(ui),
                                         Page::Battle => {
-                                            self.battle_settings(ui);
+                                            self.battle_settings(ui, jump);
                                             ui.add_space(12.0);
+                                            jump_here(ui, jump, 2);
                                             self.whip_switch_settings(ui);
                                             ui.add_space(12.0);
+                                            jump_here(ui, jump, 3);
                                             self.whip_no_slow_settings(ui);
+                                            ui.add_space(12.0);
+                                            jump_here(ui, jump, 4);
+                                            self.gun_settings(ui);
                                             return;
                                         }
                                         Page::Pickup => {}
@@ -2543,10 +2832,7 @@ impl eframe::App for App {
                                         if !self.pickup_enabled {
                                             return;
                                         }
-                                        ui.label(
-                                            RichText::new("按住拾取热键，连续发送滚轮下与 F。")
-                                                .color(MUTED),
-                                        );
+                                        feature_hint(ui, "按住拾取热键，连续向下滚动滚轮并按 F。");
                                         ui.add_space(4.0);
                                         ui.add_enabled_ui(self.worker.is_none(), |ui| {
                                             row(ui, "拾取热键", |ui| {
@@ -2573,8 +2859,8 @@ impl eframe::App for App {
                                             &mut self.f_repeat_enabled,
                                         );
                                         if self.f_repeat_enabled {
-                                            ui.colored_label(
-                                                MUTED,
+                                            feature_description(
+                                                ui,
                                                 "单击 F 照常，按住 250 ms 后开始连点。",
                                             );
                                         }
@@ -2606,8 +2892,18 @@ impl eframe::App for App {
 
 fn navigation_item(ui: &mut egui::Ui, current: &mut Page, page: Page) {
     let selected = *current == page;
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            if ui.ctx().screen_rect().height() < 570. {
+                34.
+            } else {
+                41.
+            },
+        ),
+        egui::Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
@@ -2621,7 +2917,7 @@ fn navigation_item(ui: &mut egui::Ui, current: &mut Page, page: Page) {
             rect,
             8.0,
             if selected {
-                Color32::from_rgb(32, 61, 60)
+                Color32::from_rgb(27, 56, 57)
             } else {
                 CONTROL
             },
@@ -2637,19 +2933,19 @@ fn navigation_item(ui: &mut egui::Ui, current: &mut Page, page: Page) {
     let color = if selected {
         ACCENT
     } else if ui.is_enabled() {
-        TEXT
+        Color32::from_rgb(197, 208, 222)
     } else {
         MUTED
     };
     ui.painter().text(
-        rect.left_center() + egui::vec2(23.0, 0.0),
+        rect.left_center() + egui::vec2(24.0, 0.0),
         egui::Align2::CENTER_CENTER,
         page.icon(),
-        icon_font(17.0),
+        icon_font(18.0),
         color,
     );
     ui.painter().text(
-        rect.left_center() + egui::vec2(42.0, 0.0),
+        rect.left_center() + egui::vec2(46.0, 0.0),
         egui::Align2::LEFT_CENTER,
         page.title(),
         egui::FontId::proportional(15.0),
@@ -2670,6 +2966,17 @@ fn setup_style(ctx: &egui::Context) {
         ..Default::default()
     };
     style.spacing.item_spacing = egui::vec2(10.0, 6.0);
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Monospace, egui::FontId::proportional(14.0));
+    style.spacing.scroll.bar_width = 5.;
+    style.spacing.scroll.floating = true;
     style.spacing.interact_size.y = FIELD_HEIGHT;
     style.spacing.button_padding = egui::vec2(12.0, 5.0);
     let visuals = &mut style.visuals;
@@ -2687,11 +2994,15 @@ fn setup_style(ctx: &egui::Context) {
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.weak_bg_fill = SURFACE;
     widgets.noninteractive.bg_fill = SURFACE;
-    widgets.noninteractive.bg_stroke.color = BORDER;
+    widgets.noninteractive.bg_stroke.color = DIVIDER;
     widgets.noninteractive.fg_stroke.color = TEXT;
     for (state, fill, border) in [
         (&mut widgets.inactive, CONTROL, BORDER),
-        (&mut widgets.hovered, CONTROL_HOVER, MUTED),
+        (
+            &mut widgets.hovered,
+            CONTROL_HOVER,
+            Color32::from_rgb(91, 116, 136),
+        ),
         (&mut widgets.active, CONTROL_ACTIVE, ACCENT),
         (&mut widgets.open, CONTROL_ACTIVE, ACCENT),
     ] {
@@ -2699,7 +3010,7 @@ fn setup_style(ctx: &egui::Context) {
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0_f32, border);
         state.fg_stroke.color = TEXT;
-        state.rounding = egui::Rounding::same(8.0);
+        state.rounding = egui::Rounding::same(7.0);
         state.expansion = 0.0;
     }
     visuals.selection.bg_fill = CONTROL_ACTIVE;
@@ -2723,7 +3034,7 @@ fn setup_style(ctx: &egui::Context) {
         egui_phosphor::Variant::Regular
             .font_data()
             .tweak(egui::epaint::text::FontTweak {
-                y_offset: -4.0,
+                y_offset: -3.0,
                 ..Default::default()
             }),
     );
@@ -2749,9 +3060,9 @@ fn setup_style(ctx: &egui::Context) {
 fn card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(SURFACE)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .stroke(Stroke::new(1.0_f32, DIVIDER))
         .rounding(12.0)
-        .inner_margin(18.0)
+        .inner_margin(egui::Margin::symmetric(18., 15.))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui);
@@ -2762,55 +3073,255 @@ fn icon_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("toolbox-icons".into()))
 }
 
-fn feature_header(ui: &mut egui::Ui, icon: &str, label: &str, enabled: &mut bool) {
-    let mut heading = egui::text::LayoutJob::default();
-    let header_font =
-        egui::FontId::new(19.0, egui::FontFamily::Name("feature-header-icons".into()));
-    heading.append(icon, 0.0, egui::TextFormat::simple(header_font, ACCENT));
-    heading.append(
-        label,
-        10.0,
-        egui::TextFormat::simple(egui::FontId::proportional(19.0), TEXT),
-    );
-    row_with_width(ui, heading, 48.0, |ui| {
-        let (rect, mut response) =
-            ui.allocate_exact_size(egui::vec2(48.0, FIELD_HEIGHT), egui::Sense::click());
-        if response.clicked() {
-            *enabled = !*enabled;
-            response.mark_changed();
-            if !*enabled {
-                ui.memory_mut(|memory| memory.close_popup());
-            }
-        }
+fn footer_button(
+    icon: &'static str,
+    label: &'static str,
+    fill: Option<Color32>,
+) -> impl egui::Widget {
+    move |ui: &mut egui::Ui| {
+        let mut button = egui::Button::new("").min_size(egui::vec2(138., 42.));
+        let color = if let Some(fill) = fill {
+            button = button.fill(fill).stroke(Stroke::NONE);
+            ACCENT_TEXT
+        } else {
+            TEXT
+        };
+        let response = ui.add(button);
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *enabled, label)
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
         });
-        let response = response.on_hover_text(if *enabled {
+        let center = response.rect.center();
+        let text =
+            ui.painter()
+                .layout_no_wrap(label.into(), egui::FontId::proportional(15.), color);
+        let x = center.x - (text.size().x + 26.) / 2.;
+        ui.painter().text(
+            egui::pos2(x + 9., center.y - 1.),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            icon_font(18.),
+            color,
+        );
+        // The CJK glyphs sit below their line box's midpoint.
+        ui.painter().galley(
+            egui::pos2(x + 26., center.y - text.size().y / 2. - 2.),
+            text,
+            color,
+        );
+        response
+    }
+}
+
+fn icon_text(icon: &str, label: &str, color: Color32) -> egui::text::LayoutJob {
+    let mut text = egui::text::LayoutJob::default();
+    let font = egui::FontId::new(17., egui::FontFamily::Name("feature-header-icons".into()));
+    text.append(icon, 0., egui::TextFormat::simple(font, color));
+    text.append(
+        label,
+        8.,
+        egui::TextFormat::simple(egui::FontId::proportional(14.), color),
+    );
+    text
+}
+
+fn section_label(icon: &str, label: &str) -> egui::text::LayoutJob {
+    let mut text = egui::text::LayoutJob::default();
+    let font = egui::FontId::new(19., egui::FontFamily::Name("feature-header-icons".into()));
+    text.append(icon, 0., egui::TextFormat::simple(font, ACCENT));
+    text.append(
+        label,
+        10.,
+        egui::TextFormat::simple(egui::FontId::proportional(17.), TEXT),
+    );
+    text
+}
+
+fn section_title(ui: &mut egui::Ui, icon: &str, label: &str) {
+    ui.label(section_label(icon, label));
+    ui.add_space(4.);
+}
+
+fn option_switch(ui: &mut egui::Ui, label: &str, enabled: &mut bool) {
+    row_with_width(ui, label, 46., |ui| {
+        let (_, response) =
+            ui.allocate_exact_size(egui::vec2(46., FIELD_HEIGHT), egui::Sense::click());
+        toggle(ui, response, label, enabled);
+    });
+}
+
+fn icon_tile(ui: &egui::Ui, center: egui::Pos2, icon: &str, color: Color32, size: f32) {
+    let rect = egui::Rect::from_center_size(center, egui::Vec2::splat(size));
+    ui.painter()
+        .rect_filled(rect, size * 0.27, color.gamma_multiply(0.12));
+    ui.painter().text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        icon,
+        icon_font(size * 0.58),
+        color,
+    );
+}
+
+fn feature_header(ui: &mut egui::Ui, icon: &str, label: &str, enabled: &mut bool) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.), egui::Sense::hover());
+    let color = match icon {
+        icons::CROSSHAIR
+        | icons::STACK
+        | icons::SPEEDOMETER
+        | icons::ARROW_U_UP_LEFT
+        | icons::REPEAT => CORAL,
+        icons::ROCKET_LAUNCH | icons::ARROWS_CLOCKWISE | icons::ARROWS_LEFT_RIGHT => LILAC,
+        icons::KEYBOARD | icons::HAND_GRABBING => BLUE,
+        _ => ACCENT,
+    };
+    icon_tile(
+        ui,
+        rect.left_center() + egui::vec2(17., 0.),
+        icon,
+        if *enabled { color } else { MUTED },
+        34.,
+    );
+    ui.painter().text(
+        rect.left_center() + egui::vec2(46., 0.),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(17.),
+        if *enabled {
+            TEXT
+        } else {
+            Color32::from_rgb(191, 202, 216)
+        },
+    );
+    let area = egui::Rect::from_center_size(
+        rect.right_center() - egui::vec2(23., 0.),
+        egui::vec2(46., 34.),
+    );
+    let response = ui.interact(area, ui.id().with(("toggle", label)), egui::Sense::click());
+    toggle(ui, response, label, enabled);
+}
+
+fn toggle(ui: &egui::Ui, mut response: egui::Response, label: &str, enabled: &mut bool) {
+    if response.clicked() {
+        *enabled = !*enabled;
+        response.mark_changed();
+        if !*enabled {
+            ui.memory_mut(|memory| memory.close_popup());
+        }
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *enabled, label)
+    });
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if *enabled {
             "关闭此功能"
         } else {
             "开启此功能"
         });
-        let track = egui::Rect::from_center_size(rect.center(), egui::vec2(48.0, 24.0));
-        let fill = match (*enabled, response.hovered()) {
-            (true, true) => Color32::from_rgb(133, 239, 209),
-            (true, false) => ACCENT,
-            (false, true) => Color32::from_rgb(87, 101, 122),
-            (false, false) => Color32::from_rgb(66, 77, 97),
-        };
-        let position = ui.ctx().animate_bool(response.id, *enabled);
-        let knob = egui::pos2(
-            egui::lerp(track.left() + 12.0..=track.right() - 12.0, position),
-            track.center().y,
-        );
-        let painter = ui.painter();
-        painter.rect_filled(track, 12.0, fill);
-        painter.circle_filled(knob, 8.5, if *enabled { ACCENT_TEXT } else { TEXT });
-        if response.has_focus() {
-            painter.rect_stroke(track.expand(2.0), 14.0, Stroke::new(1.0_f32, ACCENT));
-        }
-    });
+    let track = egui::Rect::from_center_size(response.rect.center(), egui::vec2(46., 24.));
+    let position = ui.ctx().animate_bool(response.id, *enabled);
+    let knob = egui::pos2(
+        egui::lerp(track.left() + 12.0..=track.right() - 12.0, position),
+        track.center().y,
+    );
+    let fill = match (*enabled, response.hovered()) {
+        (true, true) => Color32::from_rgb(131, 239, 212),
+        (true, false) => ACCENT,
+        (false, true) => Color32::from_rgb(90, 105, 126),
+        (false, false) => Color32::from_rgb(65, 77, 95),
+    };
+    ui.painter().rect_filled(track, 12., fill);
+    ui.painter()
+        .circle_filled(knob, 8.5, if *enabled { ACCENT_TEXT } else { TEXT });
+    if response.has_focus() {
+        ui.painter()
+            .rect_stroke(track.expand(2.), 14., Stroke::new(1.0_f32, ACCENT));
+    }
 }
 
+fn feature_hint(ui: &mut egui::Ui, text: &str) {
+    feature_description(ui, text);
+    ui.separator();
+}
+
+fn feature_description(ui: &mut egui::Ui, text: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 18.),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(46.);
+            ui.add(egui::Label::new(RichText::new(text).color(MUTED).size(13.)).wrap());
+        },
+    );
+}
+
+fn quick_links(ui: &mut egui::Ui, enabled: &[bool; 5]) -> Option<usize> {
+    let names = ["长枪瞬切", "双鞭", "鞭子瞬切", "卡鞭子无减速", "循环切枪"];
+    let mut goto = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        let narrow = ui.available_width() < 630.;
+        let step = (ui.available_width() - 24.) / 5.;
+        for (idx, label) in names.iter().enumerate() {
+            let w = if narrow {
+                step + [0., -23., 0., 23., 0.][idx]
+            } else {
+                step
+            };
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(w, 32.), egui::Sense::click());
+            let hover = response.hovered() || response.has_focus();
+            ui.painter()
+                .rect_filled(rect, 7., if hover { CONTROL_HOVER } else { SURFACE });
+            let font = egui::FontId::proportional(if narrow { 13. } else { 14. });
+            let title = ui.painter().layout_no_wrap(
+                label.to_string(),
+                font,
+                if hover {
+                    TEXT
+                } else {
+                    Color32::from_rgb(202, 212, 225)
+                },
+            );
+            let x = rect.center().x - title.size().x / 2. + 6.;
+            ui.painter().circle_filled(
+                egui::pos2(x - 11., rect.center().y),
+                3.,
+                if enabled[idx] {
+                    ACCENT
+                } else {
+                    Color32::from_rgb(93, 106, 125)
+                },
+            );
+            ui.painter().galley(
+                egui::pos2(x, rect.center().y - title.size().y / 2.),
+                title,
+                TEXT,
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), *label)
+            });
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("跳转到{label}"))
+                .clicked()
+            {
+                goto = Some(idx);
+            }
+        }
+    });
+    ui.add_space(5.);
+    goto
+}
+
+fn jump_here(ui: &egui::Ui, jump: Option<usize>, index: usize) {
+    if jump == Some(index) {
+        ui.scroll_to_rect(
+            egui::Rect::from_min_size(ui.next_widget_position(), egui::Vec2::ZERO),
+            Some(egui::Align::TOP),
+        );
+    }
+}
 fn row(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, field: impl FnOnce(&mut egui::Ui)) {
     row_with_width(ui, label, FIELD_WIDTH, field);
 }
@@ -2849,7 +3360,11 @@ fn field_size() -> [f32; 2] {
 }
 
 fn slot_field(ui: &mut egui::Ui, id: &str, value: &mut u8) {
-    dropdown(ui, id, &value.to_string(), FIELD_WIDTH, |ui| {
+    slot_dropdown(ui, id, value, FIELD_WIDTH);
+}
+
+fn slot_dropdown(ui: &mut egui::Ui, id: &str, value: &mut u8, width: f32) {
+    dropdown(ui, id, &value.to_string(), width, |ui| {
         for number in SLOTS {
             let button = egui::Button::new(number.to_string()).selected(number == *value);
             if ui
@@ -2873,7 +3388,7 @@ fn dropdown(
     let popup_id = ui.make_persistent_id(id);
     let response = ui
         .scope(|ui| {
-            ui.spacing_mut().button_padding.x = 24.0;
+            ui.spacing_mut().button_padding.x = (width * 0.25).min(24.0);
             ui.add_sized([width, FIELD_HEIGHT], egui::Button::new(label).truncate())
         })
         .inner
@@ -2890,10 +3405,18 @@ fn dropdown(
         ],
         Stroke::new(1.2_f32, MUTED),
     ));
-    egui::popup::popup_below_widget(
+    let placement = if ui.ctx().screen_rect().bottom() - response.rect.bottom() < 320.
+        && response.rect.center().y > ui.ctx().screen_rect().center().y
+    {
+        egui::AboveOrBelow::Above
+    } else {
+        egui::AboveOrBelow::Below
+    };
+    egui::popup::popup_above_or_below_widget(
         ui,
         popup_id,
         &response,
+        placement,
         egui::popup::PopupCloseBehavior::CloseOnClickOutside,
         options,
     );
@@ -2908,6 +3431,7 @@ fn recover_startup_window(mut viewport: egui::ViewportBuilder) -> egui::Viewport
             || !height.is_finite()
             || width < min_width
             || height < min_height
+            || (width == 850. && height == 690.)
             || (width == min_width && height == min_height)
     }) {
         viewport.inner_size = Some(DEFAULT_WINDOW_SIZE.into());
@@ -2936,7 +3460,9 @@ fn main() -> eframe::Result<()> {
     };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/toolbox.png"))
         .expect("embedded application icon must be a valid PNG");
-    updates::cleanup_replacement_backup();
+    if !INPUT_TEST {
+        updates::cleanup_replacement_backup();
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("LvwanMutationToolbox")
@@ -2973,8 +3499,10 @@ fn main() -> eframe::Result<()> {
                     app.game_directory_error = Some(format!("无法自动监测游戏进程：{error}"));
                 }
             }
-            if let Err(error) = shortcuts::create_desktop_shortcut() {
-                app.error = Some(format!("桌面快捷方式创建失败：{error}"));
+            if !INPUT_TEST {
+                if let Err(error) = shortcuts::create_desktop_shortcut() {
+                    app.error = Some(format!("桌面快捷方式创建失败：{error}"));
+                }
             }
             if let Ok(handle) = cc.window_handle() {
                 if let RawWindowHandle::Win32(handle) = handle.as_raw() {
@@ -2998,10 +3526,12 @@ fn main() -> eframe::Result<()> {
             if app.auto_start_hotkeys {
                 app.start();
             }
-            if !app.ignore_startup_cleanup {
-                app.scan_old_versions(true);
+            if !INPUT_TEST {
+                if !app.ignore_startup_cleanup {
+                    app.scan_old_versions(true);
+                }
+                app.check_startup_update();
             }
-            app.check_startup_update();
             Ok(Box::new(app))
         }),
     )
@@ -3040,13 +3570,78 @@ mod tests {
         let normal = recover_startup_window(
             egui::ViewportBuilder::default()
                 .with_position([0.0, 0.0])
-                .with_inner_size([850.0, 560.0]),
+                .with_inner_size([900.0, 640.0]),
         );
-        assert_eq!(normal.inner_size, Some(egui::vec2(850.0, 560.0)));
+        assert_eq!(normal.inner_size, Some(egui::vec2(900.0, 640.0)));
         assert_eq!(normal.position, origin);
     }
 
     use super::*;
+
+    #[test]
+    fn compact_dashboard_links_reach_battle_and_its_last_section() {
+        use egui::{Event, PointerButton, Pos2, Rect};
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, MIN_WINDOW_SIZE.into());
+        let frame = |app: &mut App, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.draw(ctx),
+            )
+        };
+        let find = |out: &egui::FullOutput, label: &str, sidebar: bool| {
+            out.shapes
+                .iter()
+                .find_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        let c = t.pos + t.galley.size() / 2.;
+                        if t.galley.text() == label
+                            && (c.x < 150.) == sidebar
+                            && s.clip_rect.contains(c)
+                            && screen.contains(c)
+                        {
+                            return Some(c);
+                        }
+                    }
+                    None
+                })
+                .unwrap_or_else(|| panic!("missing visible label {label}"))
+        };
+        let click = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        frame(&mut app, vec![]);
+        let out = frame(&mut app, vec![]);
+        find(&out, "设置", true);
+        find(&out, "管理实例", false);
+        let battle = find(&out, "战斗", false);
+        frame(&mut app, click(battle, true));
+        frame(&mut app, click(battle, false));
+        assert!(app.page == Page::Battle);
+        let out = frame(&mut app, vec![]);
+        let link = find(&out, "循环切枪", false);
+        frame(&mut app, click(link, true));
+        frame(&mut app, click(link, false));
+        for _ in 0..40 {
+            frame(&mut app, vec![]);
+        }
+        let out = frame(&mut app, vec![]);
+        assert!(find(&out, "循环切枪", false).y < 120.);
+        assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="循环切枪" && t.pos.y>120. && s.clip_rect.contains(t.pos))));
+    }
 
     #[derive(Default)]
     struct TestStorage(std::collections::HashMap<String, String>);
@@ -3142,6 +3737,50 @@ mod tests {
     }
 
     #[test]
+    fn gun_trigger_excludes_left_and_respects_conflict_confirmation() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        app.gun_enabled = true;
+        app.listening = Some(HotkeyField::Gun);
+        click(&ctx, &mut app, egui::PointerButton::Primary);
+        assert!(app.listening.is_some());
+        assert_eq!(app.enabled_mask() & GUN_ENABLED, 0);
+        press(&ctx, &mut app, egui::Key::G);
+        assert!(app.hotkey_conflict.is_some());
+        app.resolve_hotkey_conflict(true);
+        assert_eq!(app.pickup.code, 0);
+        assert_eq!(app.settings().unwrap().gun_key, b'G' as u32);
+        assert_ne!(app.enabled_mask() & GUN_ENABLED, 0);
+        app.listening = Some(HotkeyField::Pickup);
+        press(&ctx, &mut app, egui::Key::G);
+        assert!(app.hotkey_conflict.is_some());
+        app.resolve_hotkey_conflict(true);
+        assert_eq!(app.gun_key.code, 0);
+        assert_eq!(app.enabled_mask() & GUN_ENABLED, 0);
+    }
+
+    #[test]
+    fn old_or_invalid_gun_settings_never_register_a_left_click() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        let mut legacy = serde_json::to_value(app.saved_settings()).unwrap();
+        legacy.as_object_mut().unwrap().remove("gun_cycle");
+        let saved = serde_json::from_value(legacy).unwrap();
+        app.apply_settings(saved);
+        assert!(!app.gun_enabled);
+        assert_eq!(app.gun_slots, [1, 2]);
+        let mut saved = app.saved_settings();
+        let guns = saved.gun_cycle.as_mut().unwrap();
+        guns.key = 1;
+        guns.enabled = true;
+        guns.slots = vec![5, 5];
+        app.apply_settings(saved);
+        assert_eq!(app.gun_key.code, 0);
+        assert_eq!(app.gun_slots, [1, 2]);
+        assert!(!app.gun_enabled);
+    }
+
+    #[test]
     fn importing_parameters_preserves_loadout_and_local_settings() {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx);
@@ -3151,6 +3790,14 @@ mod tests {
         preset.whip.slots = [3, 4];
         preset.whip_switch.slots = [4, 5];
         preset.whip_no_slow.slot = 7;
+        preset.gun_cycle = Some(SavedGuns {
+            key: 5,
+            enabled: true,
+            slots: vec![7, 3, 4],
+            delay_ms: 235,
+            cooldown_ms: 280,
+            auto_attack: true,
+        });
         preset.flight.jet_slot = 2;
         preset.pickup = 5;
         preset.pickup_enabled = false;
@@ -3161,6 +3808,8 @@ mod tests {
         preset.flight.side_random_max_ms = 25;
         preset.spin.pixels = 18;
         let mut expected = app.saved_settings();
+        expected.gun_cycle.as_mut().unwrap().delay_ms = 235;
+        expected.gun_cycle.as_mut().unwrap().cooldown_ms = 280;
         expected.pickup_interval_ms = 14;
         expected.whip_switch_return_ms = 67;
         expected.flight.side_random_max_ms = 25;
@@ -3177,6 +3826,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx);
         app.ignore_startup_cleanup = true;
+        app.gun_key = Binding::mouse(egui::PointerButton::Extra1);
+        app.gun_enabled = true;
+        app.gun_slots = vec![7, 3, 2];
+        app.gun_delay_ms = 321;
+        app.gun_cooldown_ms = 456;
+        app.gun_auto_attack = true;
         app.pickup = Binding::mouse(egui::PointerButton::Extra2);
         app.spear = Binding::from_code(0x77).unwrap();
         app.attack = Binding::mouse(egui::PointerButton::Secondary);
@@ -3229,6 +3884,11 @@ mod tests {
         let mut reopened = App::new(&ctx);
         reopened.restore(&storage);
         assert!(reopened.ignore_startup_cleanup);
+        assert_eq!(reopened.settings().unwrap().gun_slots, [7, 3, 2]);
+        assert_eq!(reopened.settings().unwrap().gun_delay_ms, 321);
+        assert_eq!(reopened.settings().unwrap().gun_cooldown_ms, 456);
+        assert!(reopened.settings().unwrap().gun_auto_attack);
+        assert_eq!(reopened.settings().unwrap().gun_key, 5);
         assert_eq!(reopened.pickup.label, "鼠标侧键 2");
         assert_eq!(reopened.spear.label, "F8");
         assert_eq!(reopened.attack.label, "鼠标右键");
@@ -3237,7 +3897,7 @@ mod tests {
         assert_eq!(reopened.delays, [2, 300, 20, 4, 20]);
         assert_eq!(
             reopened.enabled_mask(),
-            SPEAR_ENABLED | SIDE_ENABLED | F_REPEAT_ENABLED
+            SPEAR_ENABLED | SIDE_ENABLED | F_REPEAT_ENABLED | GUN_ENABLED
         );
         assert_eq!(reopened.quick.label, "F10");
         assert_eq!(reopened.jet_slot, 5);
@@ -3287,17 +3947,19 @@ mod tests {
     }
 
     fn press(ctx: &egui::Context, app: &mut App, key: egui::Key) {
-        input(
-            ctx,
-            app,
-            egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        );
+        for pressed in [true, false] {
+            input(
+                ctx,
+                app,
+                egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            );
+        }
     }
 
     fn click(ctx: &egui::Context, app: &mut App, button: egui::PointerButton) {

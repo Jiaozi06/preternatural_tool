@@ -1,4 +1,5 @@
 use crate::flight::{QuickFlight, SideFlight};
+use crate::guns::{self, GunCycle};
 use crate::processes::{self, ForegroundTarget};
 use crate::whip::{DualWhip, WhipNoSlow, WhipSwitch};
 use crate::windows::{key, mouse_button, mouse_move, scan, send, wheel_down, Hotkeys, Input, VK_F};
@@ -23,7 +24,8 @@ pub const WHIP_ENABLED: usize = 16;
 pub const WHIP_SWITCH_ENABLED: usize = 32;
 pub const SPIN_ENABLED: usize = 64;
 pub const WHIP_NO_SLOW_ENABLED: usize = 128;
-pub const F_REPEAT_ENABLED: usize = 256;
+pub const GUN_ENABLED: usize = 256;
+pub const F_REPEAT_ENABLED: usize = 1 << crate::windows::HOTKEY_COUNT;
 
 pub struct Settings {
     pub pickup: u32,
@@ -48,6 +50,11 @@ pub struct Settings {
     pub spin: u32,
     pub spin_pixels: u32,
     pub whip_no_slow: u32,
+    pub gun_key: u32,
+    pub gun_slots: Vec<u8>,
+    pub gun_delay_ms: u32,
+    pub gun_cooldown_ms: u32,
+    pub gun_auto_attack: bool,
     pub revolver_slot: u32,
     pub whip_no_slow_charge_ms: u32,
     pub revolver_wait_ms: u32,
@@ -191,9 +198,29 @@ pub fn run(
     cooldown: &AtomicUsize,
     ready: impl FnOnce(),
 ) -> io::Result<RunExit> {
+    // Drop active actions first so that shutdown releases their held inputs
+    // before waiting for the hook threads to finish.
+    let hotkeys = Hotkeys::install([
+        settings.pickup,
+        settings.spear,
+        settings.quick,
+        settings.side,
+        settings.whip,
+        settings.whip_switch,
+        settings.spin,
+        settings.whip_no_slow,
+        settings.gun_key,
+    ])?;
     let f = scan(VK_F)?;
     let pickup_interval = Duration::from_millis(u64::from(settings.pickup_interval_ms));
     let mut spear = Spear::new(settings)?;
+    let mut guns = GunCycle::with_cooldown(
+        &settings.gun_slots,
+        settings.gun_delay_ms,
+        settings.gun_cooldown_ms,
+        guns::emit,
+    );
+    let mut previous_target = 0;
     let mut quick = QuickFlight::new(
         settings.jet_slot,
         settings.jet_equip_delay_ms,
@@ -220,18 +247,8 @@ pub fn run(
         settings.whip_no_slow_charge_ms,
         settings.revolver_wait_ms,
     )?;
-    let hotkeys = Hotkeys::install([
-        settings.pickup,
-        settings.spear,
-        settings.quick,
-        settings.side,
-        settings.whip,
-        settings.whip_switch,
-        settings.spin,
-        settings.whip_no_slow,
-    ])?;
     let mut focus = ForegroundTarget::new(settings.target_path.clone());
-    let mut previous = 0;
+    let mut last_poll = Instant::now();
     let mut f_repeat = None;
     let mut side_toggled = false;
     let mut quick_started_at = None;
@@ -240,13 +257,19 @@ pub fn run(
     ready();
 
     while !should_stop() {
+        let poll = Instant::now();
+        crate::diagnostics::MACRO_LOOP.record(poll.duration_since(last_poll));
+        last_poll = poll;
         let target_pid = focus.matching_pid();
-        let enabled = if target_pid != 0 {
+        let mut enabled = if target_pid != 0 {
             enabled.load(Ordering::Relaxed)
         } else {
             0
         };
-        let down = hotkeys.read(enabled, target_pid);
+        if enabled & GUN_ENABLED != 0 && !guns::cursor_hidden() {
+            enabled &= !GUN_ENABLED;
+        }
+        let (down, pressed) = hotkeys.read(enabled, target_pid)?;
         if hook_watch.needs_refresh(Instant::now()) {
             return Ok(RunExit::RefreshHooks);
         }
@@ -255,11 +278,13 @@ pub fn run(
             hotkeys.suspend();
         }
         let (enabled, down) = if focused { (enabled, down) } else { (0, 0) };
-        let pressed = ((down & !previous) | hotkeys.take_pressed()) & enabled;
-        previous = down;
+        let pressed = pressed & enabled;
         let left_pressed = hotkeys.take_left_press();
         let left_down = hotkeys.left_down();
-        let instant_locked = spear.active() || whip_switch.active();
+        let space_down = hotkeys.space_down();
+        let changed_target = target_pid != previous_target;
+        previous_target = target_pid;
+        let instant_locked = spear.active() || whip_switch.active() || guns.active();
         let now = Instant::now();
         if enabled & WHIP_NO_SLOW_ENABLED == 0 {
             whip_no_slow.cancel()?;
@@ -283,7 +308,7 @@ pub fn run(
         quick.update(
             enabled & QUICK_ENABLED != 0,
             quick_start,
-            hotkeys.space_down(),
+            space_down,
             left_pressed,
             left_down,
             now,
@@ -335,6 +360,7 @@ pub fn run(
             whip_switch.cancel()?;
         } else {
             let hold_switch = down & WHIP_SWITCH_ENABLED != 0
+                && !guns.active()
                 && !quick.active()
                 && !whip_no_slow.active()
                 && !whip.active()
@@ -347,6 +373,7 @@ pub fn run(
             whip_switch.update(hold_switch, Instant::now())?;
         }
         if enabled & SPEAR_ENABLED != 0
+            && !guns.active()
             && !quick.active()
             && !whip_no_slow.active()
             && !whip.active()
@@ -356,9 +383,30 @@ pub fn run(
         } else {
             spear.cancel()?;
         }
+        if enabled & GUN_ENABLED == 0
+            || changed_target
+            || left_pressed
+            || left_down
+            || quick.active()
+            || whip.active()
+            || whip_no_slow.active()
+            || whip_switch.active()
+            || spear.active()
+        {
+            guns.cancel(left_down)?;
+        } else {
+            guns.update_mode(
+                pressed & GUN_ENABLED != 0,
+                down & GUN_ENABLED != 0,
+                Instant::now(),
+                true,
+                settings.gun_auto_attack,
+            )?;
+        }
         let cooling = (usize::from(spear.active()) * SPEAR_ENABLED)
             | (usize::from(whip_switch.active()) * WHIP_SWITCH_ENABLED)
-            | (usize::from(whip_no_slow.active()) * WHIP_NO_SLOW_ENABLED);
+            | (usize::from(whip_no_slow.active()) * WHIP_NO_SLOW_ENABLED)
+            | (usize::from(guns.active()) * GUN_ENABLED);
         cooldown.store(cooling, Ordering::Relaxed);
 
         if down & SPIN_ENABLED != 0 {

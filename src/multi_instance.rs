@@ -1,5 +1,5 @@
 use crate::processes::{self, RunningApp};
-use crate::{card, MUTED};
+use crate::{card, icons, section_label, MUTED};
 use eframe::egui;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -67,19 +67,22 @@ impl Manager {
         }
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("扫描目录").clicked() {
-                    self.refresh();
-                }
-                if ui
-                    .add_enabled(self.scan_error.is_none(), egui::Button::new("新增实例"))
-                    .clicked()
-                {
-                    self.message = Some(match create_instance(directory) {
-                        Ok(number) => format!("已创建实例 {number}，共用原始 Data。"),
-                        Err(error) => format!("创建失败：{error}"),
-                    });
-                    self.refresh();
-                }
+                ui.label(section_label(icons::BROWSERS, "游戏实例"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(self.scan_error.is_none(), egui::Button::new("新增实例"))
+                        .clicked()
+                    {
+                        self.message = Some(match create_instance(directory) {
+                            Ok(number) => format!("已创建实例 {number}，共用原始 Data。"),
+                            Err(error) => format!("创建失败：{error}"),
+                        });
+                        self.refresh();
+                    }
+                    if ui.button("扫描目录").clicked() {
+                        self.refresh();
+                    }
+                });
             });
             if let Some(message) = &self.message {
                 ui.label(message);
@@ -105,10 +108,10 @@ impl Manager {
             let launching = self.launched.contains_key(&instance.exe);
             ui.add_space(8.0);
             card(ui, |ui| {
-                ui.heading(&instance.name);
+                ui.label(section_label(icons::GAME_CONTROLLER, &instance.name));
                 ui.horizontal_wrapped(|ui| {
                     if let Some(window) = window {
-                        ui.label("运行中");
+                        ui.colored_label(crate::ACCENT, "运行中");
                         if ui.button("切换窗口").clicked() && !window.activate() {
                             self.message = Some("Windows 未切换到该窗口，可从任务栏打开。".into());
                         }

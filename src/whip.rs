@@ -56,6 +56,7 @@ impl DualWhip {
         if now < active.due {
             return Ok(());
         }
+        crate::diagnostics::DUAL_LATE.record(now.duration_since(active.due));
 
         let slot = active.slot;
         match active.step {
@@ -167,6 +168,7 @@ impl WhipSwitch {
         }
         let (index, due) = self.next.expect("active switch step");
         if now >= due {
+            crate::diagnostics::SWITCH_LATE.record(now.duration_since(due));
             send(&self.events[index..=index])?;
             if index + 1 == self.events.len() {
                 self.next = None;

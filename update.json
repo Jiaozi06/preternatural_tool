@@ -1,13 +1,12 @@
 {
-  "version": "1.6.8",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.8",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.8/LvwanToolbox-v1.6.8.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.8/LvwanToolbox-v1.6.8.exe",
+  "version": "1.6.9",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.9",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.9/LvwanToolbox-v1.6.9.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.9/LvwanToolbox-v1.6.9.exe",
   "changelog": [
-    "修复按住热键时左右飞可能中断、切换模式可能反复开关、长枪瞬切可能重复触发的问题。",
-    "修复快速飞把自动按下的空格误判为手动接管的问题。取消长枪或鞭子瞬切时同步清除冷却状态。",
-    "导入功能参数时保留本机物品位、热键、开关和游戏路径，仍可导入延迟、飞行分段和转圈速度。",
-    "悬浮窗补上「长按 F 连点」状态。修正「卡鞭子无减速」说明，手持长枪，然后按一次热键。",
-    "修正更新请求中的版本号，忽略格式错误的版本号。"
+    "新增循环切枪冷却和按住热键自动攻击循环，支持 2 到 7 把枪和自定义枪位顺序。",
+    "空格飞行时恢复自动开火，保留切枪延迟、冷却和手动左键接管保护。",
+    "优化战斗页布局和启动按钮对齐，扩大默认窗口尺寸，完善配置保存与兼容旧配置。",
+    "修复热键冲突释放、输入钩子刷新和切枪动作重复触发问题。"
   ]
 }
