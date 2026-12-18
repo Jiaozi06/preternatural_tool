@@ -1,12 +1,11 @@
 {
-  "version": "1.6.9",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.9",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.9/LvwanToolbox-v1.6.9.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.9/LvwanToolbox-v1.6.9.exe",
+  "version": "1.6.10",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.10",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.10/LvwanToolbox-v1.6.10.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.10/LvwanToolbox-v1.6.10.exe",
   "changelog": [
-    "新增循环切枪冷却和按住热键自动攻击循环，支持 2 到 7 把枪和自定义枪位顺序。",
-    "空格飞行时恢复自动开火，保留切枪延迟、冷却和手动左键接管保护。",
-    "优化战斗页布局和启动按钮对齐，扩大默认窗口尺寸，完善配置保存与兼容旧配置。",
-    "修复热键冲突释放、输入钩子刷新和切枪动作重复触发问题。"
+    "设置页新增屏幕准心，支持十字、圆点和自定义 PNG 图片，可独立调节不透明度。",
+    "PNG 准心支持 1%～200% 等比缩放，100% 为原图大小，可实时预览并一键恢复原始大小。",
+    "准心自动对齐游戏画面中心，排除标题栏和边框，鼠标可穿透，切出游戏时自动隐藏。"
   ]
 }

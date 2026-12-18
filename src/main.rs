@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod crosshair;
 mod dashboard;
 mod diagnostics;
 mod flight;
@@ -57,7 +58,7 @@ const WINDOW_TITLE: &str = if INPUT_TEST {
     concat!(
         "绿玩变异工具箱 v",
         env!("CARGO_PKG_VERSION"),
-        " 切枪增强-空格开火测试版 ©Jiaozi"
+        " 准心测试版 ©Jiaozi"
     )
 } else {
     concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi")
@@ -249,6 +250,7 @@ struct App {
     overlay: Option<overlay::Overlay>,
     overlay_enabled: bool,
     overlay_opacity: u8,
+    crosshair: crosshair::Crosshair,
     update_mirror: bool,
     update_receiver: Option<Receiver<Result<updates::OnlineManifest, String>>>,
     checking_startup_update: bool,
@@ -446,6 +448,8 @@ struct SavedSettings {
     overlay_enabled: bool,
     #[serde(default = "default_overlay_opacity")]
     overlay_opacity: u8,
+    #[serde(default)]
+    crosshair: crosshair::Settings,
     #[serde(default)]
     spin: SavedSpin,
     #[serde(default)]
@@ -713,6 +717,7 @@ impl App {
             overlay: None,
             overlay_enabled: true,
             overlay_opacity: default_overlay_opacity(),
+            crosshair: Default::default(),
             update_mirror: false,
             update_receiver: None,
             checking_startup_update: false,
@@ -967,6 +972,7 @@ impl App {
         *self.remembered_game_directory.lock().unwrap() = saved.remembered_game_directory;
         self.overlay_enabled = saved.overlay_enabled;
         self.overlay_opacity = saved.overlay_opacity.clamp(20, 100);
+        self.crosshair.restore(saved.crosshair);
         if self.update_mirror != saved.update_mirror {
             self.update_mirror = saved.update_mirror;
             self.update_receiver = None;
@@ -2039,6 +2045,196 @@ impl App {
         });
     }
 
+    fn crosshair_settings(&mut self, ui: &mut egui::Ui) {
+        use crosshair::Style;
+        let was_open = self.crosshair.settings.enabled;
+        card(ui, |ui| {
+            feature_header(
+                ui,
+                icons::CROSSHAIR_SIMPLE,
+                "屏幕准心",
+                &mut self.crosshair.settings.enabled,
+            );
+            if !self.crosshair.settings.enabled {
+                return;
+            }
+            feature_hint(
+                ui,
+                if self.target_path.is_empty() {
+                    "请先在上方选择目标窗口。"
+                } else {
+                    "目标窗口在前台时显示，自动对准画面中心，忽略标题栏。无需启动热键。"
+                },
+            );
+            let landscape = self.landscape_texture(ui).id();
+            let crosshair = &mut self.crosshair;
+            let image_size = crosshair.image_size();
+            let settings = &mut crosshair.settings;
+            let preview_h = if settings.style == Style::Png {
+                204.
+            } else {
+                162.
+            };
+            let preview_w = (ui.available_width() * 0.34).clamp(140., 265.);
+            let mut select_png = false;
+            ui.horizontal_top(|ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(preview_w, preview_h), egui::Sense::hover());
+                let half = preview_w / (8. * rect.height());
+                let uv = egui::Rect::from_min_max(
+                    egui::pos2(0.67 - half, 0.),
+                    egui::pos2(0.67 + half, 1.),
+                );
+                egui::Image::new((landscape, rect.size()))
+                    .uv(uv)
+                    .rounding(9.)
+                    .paint_at(ui, rect);
+                ui.painter()
+                    .rect_stroke(rect, 9., Stroke::new(1.0_f32, BORDER));
+                let badge =
+                    egui::Rect::from_min_size(rect.min + egui::vec2(8., 8.), egui::vec2(46., 22.));
+                ui.painter()
+                    .rect_filled(badge, 6., Color32::from_black_alpha(140));
+                ui.painter().text(
+                    badge.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "预览",
+                    egui::FontId::proportional(12.),
+                    TEXT,
+                );
+                if let Some(texture) = &crosshair.preview {
+                    let size = texture.size_vec2();
+                    let area = egui::Rect::from_center_size(
+                        rect.center(),
+                        size / ui.ctx().pixels_per_point(),
+                    );
+                    ui.painter().with_clip_rect(rect.shrink(3.)).image(
+                        texture.id(),
+                        area,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        Color32::from_white_alpha((u16::from(settings.opacity) * 255 / 100) as u8),
+                    );
+                }
+                ui.add_space(10.);
+                ui.vertical(|ui| {
+                    let styles = [
+                        (Style::Cross, "十字"),
+                        (Style::Dot, "圆点"),
+                        (Style::Png, "PNG 图片"),
+                    ];
+                    ui.horizontal(|ui| {
+                        let w = ((ui.available_width() - 2. * ui.spacing().item_spacing.x) / 3.)
+                            .floor();
+                        for (value, label) in styles {
+                            let selected = value == settings.style;
+                            let button = if selected {
+                                egui::Button::new(RichText::new(label).color(ACCENT))
+                                    .fill(CONTROL_ACTIVE)
+                                    .stroke(Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.5)))
+                            } else {
+                                egui::Button::new(label)
+                            };
+                            if ui.add_sized([w, FIELD_HEIGHT], button).clicked() {
+                                settings.style = value;
+                            }
+                        }
+                    });
+                    row_with_width(ui, "不透明度", 204., |ui| {
+                        ui.spacing_mut().slider_width = 140.;
+                        ui.add_sized(
+                            [204., FIELD_HEIGHT],
+                            egui::Slider::new(&mut settings.opacity, 0..=100).suffix("%"),
+                        );
+                    });
+                    if settings.style == Style::Png {
+                        row(ui, "准心图片", |ui| {
+                            select_png = ui
+                                .add_sized(field_size(), egui::Button::new("选择 PNG…"))
+                                .clicked();
+                        });
+                        row_with_width(ui, "图片缩放", 212., |ui| {
+                            ui.spacing_mut().slider_width = 140.;
+                            ui.add_sized(
+                                [212., FIELD_HEIGHT],
+                                egui::Slider::new(
+                                    &mut settings.image_scale,
+                                    crosshair::IMAGE_SCALE,
+                                )
+                                .suffix("%")
+                                .step_by(1.)
+                                .smart_aim(false),
+                            );
+                        });
+                        let label = image_size
+                            .map(|original| {
+                                let (w, h) = crosshair::scaled_size(original, settings.image_scale);
+                                format!("{w} × {h} px")
+                            })
+                            .unwrap_or_else(|| "尚未选择图片".into());
+                        row_with_width(ui, RichText::new(label).color(MUTED), 116., |ui| {
+                            if ui
+                                .add_sized([116., FIELD_HEIGHT], egui::Button::new("恢复 100%"))
+                                .clicked()
+                            {
+                                settings.image_scale = 100;
+                            }
+                        });
+                    } else {
+                        row(ui, "大小", |ui| {
+                            ui.add_sized(
+                                field_size(),
+                                egui::DragValue::new(&mut settings.size)
+                                    .range(2..=96)
+                                    .suffix(" px"),
+                            );
+                        });
+                        row(ui, "颜色", |ui| {
+                            ui.horizontal(|ui| {
+                                let [r, g, b] = settings.color;
+                                ui.add_sized(
+                                    [106., FIELD_HEIGHT],
+                                    egui::Label::new(format!("#{r:02X}{g:02X}{b:02X}")),
+                                );
+                                ui.spacing_mut().interact_size = egui::vec2(40., FIELD_HEIGHT);
+                                ui.color_edit_button_srgb(&mut settings.color)
+                                    .on_hover_text("点击选择准心颜色");
+                            });
+                        });
+                    }
+                });
+            });
+            if select_png {
+                match game_install::choose_png() {
+                    Ok(Some(path)) => crosshair.import(path),
+                    Err(e) => crosshair.error = Some(format!("无法打开图片选择器。{e}")),
+                    Ok(None) => {}
+                }
+            }
+            if crosshair.settings.style == Style::Png {
+                if let Some(path) = &crosshair.settings.image_path {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("当前图片  {name}"))
+                                .color(MUTED)
+                                .size(13.),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(path.display().to_string());
+                } else {
+                    ui.colored_label(MUTED, "请选择不超过 2048 × 2048 的 PNG，建议使用透明背景。");
+                }
+            }
+            if let Some(error) = &crosshair.error {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+        });
+        if !was_open && self.crosshair.settings.enabled {
+            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+        }
+    }
+
     fn multi_instance_page(&mut self, ui: &mut egui::Ui) {
         self.game_directory_card(ui);
         let directory = self.effective_game_directory().map(|(path, _)| path);
@@ -2147,6 +2343,8 @@ impl App {
                 );
             });
         });
+        ui.add_space(12.0);
+        self.crosshair_settings(ui);
         ui.add_space(12.0);
         card(ui, |ui| {
             feature_header(
@@ -2382,6 +2580,7 @@ impl App {
             remembered_game_directory: self.remembered_game_directory.lock().unwrap().clone(),
             overlay_enabled: self.overlay_enabled,
             overlay_opacity: self.overlay_opacity,
+            crosshair: self.crosshair.settings.clone(),
         }
     }
 }
@@ -2707,11 +2906,7 @@ impl App {
                             .color(MUTED),
                     );
                     if INPUT_TEST {
-                        ui.label(
-                            RichText::new("  切枪增强-空格开火测试版")
-                                .size(13.0)
-                                .color(ACCENT),
-                        );
+                        ui.label(RichText::new("  准心测试版").size(13.0).color(ACCENT));
                     }
                     ui.add_space(4.);
                     ui.separator();
@@ -2887,6 +3082,7 @@ impl App {
                 .map_or(0, |worker| worker.cooldown.load(Ordering::Relaxed));
             overlay.update(target, self.enabled_mask(), cooldown, self.overlay_opacity);
         }
+        self.crosshair.update(ctx, &self.target_path);
     }
 }
 
@@ -3523,6 +3719,13 @@ fn main() -> eframe::Result<()> {
                         .get_or_insert_with(|| format!("功能悬浮窗初始化失败：{error}"));
                 }
             }
+            match crosshair::Window::create() {
+                Ok(window) => app.crosshair.window = Some(window),
+                Err(error) => {
+                    app.error
+                        .get_or_insert_with(|| format!("屏幕准心初始化失败：{error}"));
+                }
+            }
             if app.auto_start_hotkeys {
                 app.start();
             }
@@ -3868,6 +4071,15 @@ mod tests {
         *app.remembered_game_directory.lock().unwrap() = Some(PathBuf::from(r"C:\Games"));
         app.overlay_enabled = false;
         app.overlay_opacity = 67;
+        app.crosshair.settings = crosshair::Settings {
+            enabled: true,
+            style: crosshair::Style::Dot,
+            opacity: 73,
+            color: [240, 80, 90],
+            size: 31,
+            image_scale: 137,
+            image_path: None,
+        };
         app.whip_enabled = false;
         app.whip = Binding::from_code(0x7a).unwrap();
         app.whip_slots = [7, 3];
@@ -3924,6 +4136,7 @@ mod tests {
         );
         assert!(!reopened.overlay_enabled);
         assert_eq!(reopened.overlay_opacity, 67);
+        assert_eq!(reopened.crosshair.settings, app.crosshair.settings);
         assert_eq!(reopened.whip.label, "F11");
         assert_eq!(reopened.whip_slots, [7, 3]);
         assert_eq!(reopened.whip_charge_ms, 600);

@@ -8,8 +8,11 @@ use std::time::Duration;
 use std::{env, io, thread};
 use winapi::um::combaseapi::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use winapi::um::objbase::COINIT_APARTMENTTHREADED;
-use winapi::um::shobjidl::{IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS};
+use winapi::um::shobjidl::{
+    IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
+};
 use winapi::um::shobjidl_core::{FileOpenDialog, SIGDN_FILESYSPATH};
+use winapi::um::shtypes::COMDLG_FILTERSPEC;
 use winapi::{Class, Interface};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows_sys::Win32::System::Registry::{
@@ -176,15 +179,23 @@ fn common_install() -> Option<PathBuf> {
 }
 
 pub fn choose_folder() -> io::Result<Option<PathBuf>> {
+    choose_path(None)
+}
+
+pub fn choose_png() -> io::Result<Option<PathBuf>> {
+    choose_path(Some(("PNG 准心图片", "*.png")))
+}
+
+fn choose_path(filter: Option<(&str, &str)>) -> io::Result<Option<PathBuf>> {
     unsafe {
         check_com(CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED))?;
-        let result = folder_dialog();
+        let result = path_dialog(filter);
         CoUninitialize();
         result
     }
 }
 
-unsafe fn folder_dialog() -> io::Result<Option<PathBuf>> {
+unsafe fn path_dialog(filter: Option<(&str, &str)>) -> io::Result<Option<PathBuf>> {
     const CANCELLED: i32 = 0x800704c7u32 as i32;
     let mut dialog: *mut IFileOpenDialog = null_mut();
     check_com(CoCreateInstance(
@@ -198,8 +209,21 @@ unsafe fn folder_dialog() -> io::Result<Option<PathBuf>> {
     let result = (|| {
         let mut options = 0;
         check_com(dialog.GetOptions(&mut options))?;
-        check_com(dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM))?;
-        check_com(dialog.SetTitle(wide("选择《超自然行动组》安装目录").as_ptr()))?;
+        options |= FOS_FORCEFILESYSTEM;
+        if let Some((name, pattern)) = filter {
+            let name = wide(name);
+            let spec = wide(pattern);
+            let types = COMDLG_FILTERSPEC {
+                pszName: name.as_ptr(),
+                pszSpec: spec.as_ptr(),
+            };
+            check_com(dialog.SetOptions(options | FOS_FILEMUSTEXIST))?;
+            check_com(dialog.SetFileTypes(1, &types))?;
+            check_com(dialog.SetTitle(wide("选择 PNG 准心图片").as_ptr()))?;
+        } else {
+            check_com(dialog.SetOptions(options | FOS_PICKFOLDERS))?;
+            check_com(dialog.SetTitle(wide("选择《超自然行动组》安装目录").as_ptr()))?;
+        }
         let status = dialog.Show(GetActiveWindow().cast());
         if status == CANCELLED {
             return Ok(None);
@@ -215,11 +239,11 @@ unsafe fn folder_dialog() -> io::Result<Option<PathBuf>> {
         while *path.add(length) != 0 {
             length += 1;
         }
-        let folder = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(
+        let file = PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(
             path, length,
         )));
         CoTaskMemFree(path.cast());
-        Ok(Some(folder))
+        Ok(Some(file))
     })();
     dialog.Release();
     result

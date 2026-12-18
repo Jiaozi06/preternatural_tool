@@ -149,8 +149,8 @@ impl App {
         }
     }
 
-    fn window_banner(&mut self, ui: &mut egui::Ui, height: f32) {
-        let landscape = self.landscape.get_or_insert_with(|| {
+    pub(super) fn landscape_texture(&mut self, ui: &egui::Ui) -> &egui::TextureHandle {
+        self.landscape.get_or_insert_with(|| {
             let image =
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/night-lake.png"))
                     .expect("embedded landscape");
@@ -162,7 +162,11 @@ impl App {
                 ),
                 egui::TextureOptions::LINEAR,
             )
-        });
+        })
+    }
+
+    fn window_banner(&mut self, ui: &mut egui::Ui, height: f32) {
+        let landscape = self.landscape_texture(ui);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let compact = rect.width() < 485.;
         let w = (4.0 * height).min(rect.width());

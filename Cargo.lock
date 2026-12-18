@@ -667,10 +667,11 @@ dependencies = [
 
 [[package]]
 name = "game-macro"
-version = "1.6.9"
+version = "1.6.10"
 dependencies = [
  "eframe",
  "egui-phosphor",
+ "image",
  "raw-window-handle",
  "serde",
  "serde_json",
