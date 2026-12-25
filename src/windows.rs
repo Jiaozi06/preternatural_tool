@@ -13,8 +13,8 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, MSG, MWMO_INPUTAVAILABLE,
-    PM_REMOVE, QS_ALLINPUT, WM_MOUSEMOVE, WM_QUIT,
+    DispatchMessageW, GetCursorInfo, MsgWaitForMultipleObjectsEx, PeekMessageW, CURSORINFO,
+    CURSOR_SHOWING, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_MOUSEMOVE, WM_QUIT,
 };
 
 const WHEEL: u32 = 0x0800;
@@ -395,6 +395,18 @@ fn route_mouse_button(code: i32, message: usize, data: isize) -> isize {
         record_delivery(event.time, &diagnostics::MOUSE_QUEUE);
     }
     if event.flags & 1 == 0 || event.extra != OWN_INPUT {
+        if matches!(message, 0x0201 | 0x0202)
+            && crate::overlay::SWITCHES.left(event.point, message == 0x0202, || {
+                let mut cursor = CURSORINFO {
+                    cbSize: size_of::<CURSORINFO>() as u32,
+                    ..Default::default()
+                };
+                matches_foreground()
+                    && unsafe { GetCursorInfo(&mut cursor) != 0 && cursor.flags == CURSOR_SHOWING }
+            })
+        {
+            return 1;
+        }
         if message == 0x0201 {
             LEFT_DOWN.store(true, Relaxed);
             LEFT_PRESSED.store(true, Relaxed);
@@ -472,6 +484,7 @@ impl Hotkeys {
             }
         }
         PASSED_THROUGH.store(held_mask, Relaxed);
+        crate::overlay::SWITCHES.reset_press();
         SPACE_DOWN.store(held(0x20), Relaxed);
         LEFT_PRESSED.store(false, Relaxed);
         LEFT_DOWN.store(held(1) != 0, Relaxed);

@@ -1,11 +1,11 @@
 {
-  "version": "1.6.10",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.10",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.10/LvwanToolbox-v1.6.10.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.10/LvwanToolbox-v1.6.10.exe",
+  "version": "1.6.11",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.11",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.11/LvwanToolbox-v1.6.11.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.11/LvwanToolbox-v1.6.11.exe",
   "changelog": [
-    "设置页新增屏幕准心，支持十字、圆点和自定义 PNG 图片，可独立调节不透明度。",
-    "PNG 准心支持 1%～200% 等比缩放，100% 为原图大小，可实时预览并一键恢复原始大小。",
-    "准心自动对齐游戏画面中心，排除标题栏和边框，鼠标可穿透，切出游戏时自动隐藏。"
+    "功能悬浮窗新增独立开关。游戏光标可见时，点击右侧开关即可启用或停用对应功能，收起到托盘后也能操作。",
+    "开关状态与主界面同步并自动保存。可在设置中关闭悬浮窗开关，仅显示功能状态。",
+    "悬浮窗改用 Direct2D 和 DirectWrite 绘制，改善文字清晰度和圆角、状态点、开关的锯齿，并适配显示器缩放比例。"
   ]
 }

@@ -58,7 +58,7 @@ const WINDOW_TITLE: &str = if INPUT_TEST {
     concat!(
         "绿玩变异工具箱 v",
         env!("CARGO_PKG_VERSION"),
-        " 准心测试版 ©Jiaozi"
+        " 悬浮窗抗锯齿测试版 ©Jiaozi"
     )
 } else {
     concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi")
@@ -249,6 +249,7 @@ struct App {
     power_epoch: Arc<AtomicUsize>,
     overlay: Option<overlay::Overlay>,
     overlay_enabled: bool,
+    overlay_switches: bool,
     overlay_opacity: u8,
     crosshair: crosshair::Crosshair,
     update_mirror: bool,
@@ -446,6 +447,8 @@ struct SavedSettings {
     remembered_game_directory: Option<PathBuf>,
     #[serde(default = "enabled_by_default")]
     overlay_enabled: bool,
+    #[serde(default = "enabled_by_default")]
+    overlay_switches: bool,
     #[serde(default = "default_overlay_opacity")]
     overlay_opacity: u8,
     #[serde(default)]
@@ -716,6 +719,7 @@ impl App {
             power_epoch: Arc::new(AtomicUsize::new(0)),
             overlay: None,
             overlay_enabled: true,
+            overlay_switches: true,
             overlay_opacity: default_overlay_opacity(),
             crosshair: Default::default(),
             update_mirror: false,
@@ -971,6 +975,7 @@ impl App {
         self.custom_game_directory = saved.custom_game_directory;
         *self.remembered_game_directory.lock().unwrap() = saved.remembered_game_directory;
         self.overlay_enabled = saved.overlay_enabled;
+        self.overlay_switches = saved.overlay_switches;
         self.overlay_opacity = saved.overlay_opacity.clamp(20, 100);
         self.crosshair.restore(saved.crosshair);
         if self.update_mirror != saved.update_mirror {
@@ -993,6 +998,45 @@ impl App {
             | (usize::from(self.spin_enabled) * SPIN_ENABLED)
             | (usize::from(self.whip_no_slow_enabled) * WHIP_NO_SLOW_ENABLED)
             | (usize::from(self.gun_enabled && self.gun_key.code != 0) * GUN_ENABLED)
+    }
+
+    fn bound_mask(&self) -> usize {
+        // trigger_bindings has the same bit order as Hotkeys::install.
+        self.trigger_bindings()
+            .iter()
+            .enumerate()
+            .fold(F_REPEAT_ENABLED, |mask, (i, (_, key))| {
+                mask | (usize::from(key.code != 0) << i)
+            })
+    }
+
+    fn sync_overlay(&mut self) {
+        let changes = self
+            .overlay
+            .as_ref()
+            .map_or(0, overlay::Overlay::take_changes);
+        if changes != 0 {
+            self.toggle_features(changes);
+        }
+    }
+
+    fn toggle_features(&mut self, changes: usize) {
+        for (bit, enabled) in [
+            (PICKUP_ENABLED, &mut self.pickup_enabled),
+            (F_REPEAT_ENABLED, &mut self.f_repeat_enabled),
+            (SPEAR_ENABLED, &mut self.spear_enabled),
+            (QUICK_ENABLED, &mut self.quick_enabled),
+            (SIDE_ENABLED, &mut self.side_enabled),
+            (WHIP_ENABLED, &mut self.whip_enabled),
+            (WHIP_SWITCH_ENABLED, &mut self.whip_switch_enabled),
+            (SPIN_ENABLED, &mut self.spin_enabled),
+            (WHIP_NO_SLOW_ENABLED, &mut self.whip_no_slow_enabled),
+            (GUN_ENABLED, &mut self.gun_enabled),
+        ] {
+            if changes & bit != 0 {
+                *enabled = !*enabled;
+            }
+        }
     }
 
     fn start(&mut self) {
@@ -2335,6 +2379,13 @@ impl App {
                 return;
             }
             feature_hint(ui, "启动热键后，在所选应用的屏幕左下侧显示功能状态。");
+            option_switch(ui, "在悬浮窗显示功能开关", &mut self.overlay_switches);
+            if self.overlay_switches {
+                feature_hint(
+                    ui,
+                    "游戏光标可见时，左键点击右侧开关。未绑定热键的功能需先在主界面设置。",
+                );
+            }
             row_with_width(ui, "不透明度", 204., |ui| {
                 ui.spacing_mut().slider_width = 140.;
                 ui.add_sized(
@@ -2579,6 +2630,7 @@ impl App {
             custom_game_directory: self.custom_game_directory.clone(),
             remembered_game_directory: self.remembered_game_directory.lock().unwrap().clone(),
             overlay_enabled: self.overlay_enabled,
+            overlay_switches: self.overlay_switches,
             overlay_opacity: self.overlay_opacity,
             crosshair: self.crosshair.settings.clone(),
         }
@@ -2651,6 +2703,7 @@ fn title_bar_button(ui: &mut egui::Ui, icon: &str, label: &str, hover: Color32) 
 
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.sync_overlay();
         eframe::set_value(storage, SETTINGS_KEY, &self.saved_settings());
     }
 
@@ -2665,6 +2718,7 @@ impl eframe::App for App {
 
 impl App {
     fn draw(&mut self, ctx: &egui::Context) {
+        self.sync_overlay();
         if self
             .tray
             .as_ref()
@@ -2906,7 +2960,11 @@ impl App {
                             .color(MUTED),
                     );
                     if INPUT_TEST {
-                        ui.label(RichText::new("  准心测试版").size(13.0).color(ACCENT));
+                        ui.label(
+                            RichText::new("  悬浮窗抗锯齿测试版")
+                                .size(13.0)
+                                .color(ACCENT),
+                        );
                     }
                     ui.add_space(4.);
                     ui.separator();
@@ -3076,11 +3134,13 @@ impl App {
         if let Some(overlay) = &self.overlay {
             let target = (self.running && self.overlay_enabled && !self.target_path.is_empty())
                 .then_some(self.target_path.as_str());
-            let cooldown = self
-                .worker
-                .as_ref()
-                .map_or(0, |worker| worker.cooldown.load(Ordering::Relaxed));
-            overlay.update(target, self.enabled_mask(), cooldown, self.overlay_opacity);
+            overlay.update(
+                target,
+                self.worker.as_ref(),
+                self.bound_mask(),
+                self.overlay_switches,
+                self.overlay_opacity,
+            );
         }
         self.crosshair.update(ctx, &self.target_path);
     }
@@ -3937,6 +3997,40 @@ mod tests {
         assert!(shows_charge(&reopened));
         assert!(app.whip_switch_enabled);
         assert_eq!(app.whip_switch_charge_ms, 275);
+    }
+
+    #[test]
+    fn overlay_changes_round_trip_without_changing_bindings() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        let all = (F_REPEAT_ENABLED << 1) - 1;
+        assert_eq!(app.bound_mask(), all & !GUN_ENABLED);
+        app.gun_key = Binding::mouse(egui::PointerButton::Extra1);
+        assert_eq!(app.bound_mask(), all);
+        let start = app.enabled_mask();
+        for i in 0..=windows::HOTKEY_COUNT {
+            let bit = 1 << i;
+            app.toggle_features(bit);
+            assert_eq!(app.enabled_mask(), start ^ ((bit << 1) - 1));
+        }
+        app.overlay_switches = false;
+        let mut storage = TestStorage::default();
+        eframe::App::save(&mut app, &mut storage);
+        let mut reopened = App::new(&ctx);
+        reopened.restore(&storage);
+        assert_eq!(reopened.enabled_mask(), start ^ all);
+        assert!(!reopened.overlay_switches);
+        assert_eq!(
+            reopened.trigger_bindings().map(|(_, k)| k.code),
+            app.trigger_bindings().map(|(_, k)| k.code)
+        );
+        let mut legacy = serde_json::to_value(app.saved_settings()).unwrap();
+        legacy.as_object_mut().unwrap().remove("overlay_switches");
+        assert!(
+            serde_json::from_value::<SavedSettings>(legacy)
+                .unwrap()
+                .overlay_switches
+        );
     }
 
     #[test]
