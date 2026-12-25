@@ -58,7 +58,7 @@ const WINDOW_TITLE: &str = if INPUT_TEST {
     concat!(
         "绿玩变异工具箱 v",
         env!("CARGO_PKG_VERSION"),
-        " 悬浮窗抗锯齿测试版 ©Jiaozi"
+        " 悬浮窗排序测试版 ©Jiaozi"
     )
 } else {
     concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi")
@@ -248,6 +248,8 @@ struct App {
     tray: Option<tray::Tray>,
     power_epoch: Arc<AtomicUsize>,
     overlay: Option<overlay::Overlay>,
+    overlay_layout: std::rc::Rc<std::cell::Cell<overlay::Layout>>,
+    editing_overlay_items: bool,
     overlay_enabled: bool,
     overlay_switches: bool,
     overlay_opacity: u8,
@@ -451,6 +453,8 @@ struct SavedSettings {
     overlay_switches: bool,
     #[serde(default = "default_overlay_opacity")]
     overlay_opacity: u8,
+    #[serde(default)]
+    overlay_layout: overlay::Layout,
     #[serde(default)]
     crosshair: crosshair::Settings,
     #[serde(default)]
@@ -718,6 +722,8 @@ impl App {
             tray: None,
             power_epoch: Arc::new(AtomicUsize::new(0)),
             overlay: None,
+            overlay_layout: Default::default(),
+            editing_overlay_items: false,
             overlay_enabled: true,
             overlay_switches: true,
             overlay_opacity: default_overlay_opacity(),
@@ -977,6 +983,10 @@ impl App {
         self.overlay_enabled = saved.overlay_enabled;
         self.overlay_switches = saved.overlay_switches;
         self.overlay_opacity = saved.overlay_opacity.clamp(20, 100);
+        self.overlay_layout.set(overlay::Layout {
+            items: saved.overlay_layout.items & overlay::ALL_ITEMS,
+            ..saved.overlay_layout
+        });
         self.crosshair.restore(saved.crosshair);
         if self.update_mirror != saved.update_mirror {
             self.update_mirror = saved.update_mirror;
@@ -2378,7 +2388,77 @@ impl App {
             if !self.overlay_enabled {
                 return;
             }
-            feature_hint(ui, "启动热键后，在所选应用的屏幕左下侧显示功能状态。");
+            feature_hint(
+                ui,
+                "启动热键后，调出游戏光标，按住悬浮窗顶部拖动，松手自动记住位置。",
+            );
+            let mut layout = self.overlay_layout.get();
+            row(ui, "悬浮窗位置", |ui| {
+                if ui
+                    .add_sized(field_size(), egui::Button::new("恢复默认位置"))
+                    .clicked()
+                {
+                    layout.position = None;
+                }
+            });
+            let count = layout.items.count_ones();
+            row(ui, "显示项目与顺序", |ui| {
+                let action = if self.editing_overlay_items {
+                    "收起"
+                } else {
+                    "编辑"
+                };
+                if ui
+                    .add_sized(
+                        field_size(),
+                        egui::Button::new(format!(
+                            "{action}  {count} / {}",
+                            overlay::FEATURES.len()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.editing_overlay_items = !self.editing_overlay_items;
+                }
+            });
+            if self.editing_overlay_items {
+                ui.add_space(4.);
+                egui::Frame::none()
+                    .fill(INPUT_BACKGROUND)
+                    .rounding(10.)
+                    .inner_margin(12.)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("全选").clicked() {
+                                layout.items = overlay::ALL_ITEMS;
+                            }
+                            if ui.button("清空").clicked() {
+                                layout.items = 0;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("恢复默认顺序").clicked() {
+                                        layout.order = overlay::Order::default();
+                                    }
+                                },
+                            );
+                        });
+                        ui.label(
+                            RichText::new(
+                                "拖动左侧手柄排序，勾选要显示的功能。隐藏项目不影响热键。",
+                            )
+                            .size(13.)
+                            .color(MUTED),
+                        );
+                        ui.add_space(6.);
+                        overlay_item_editor(ui, &mut layout);
+                    });
+            }
+            if layout.items == 0 {
+                feature_hint(ui, "未选择项目，悬浮窗已隐藏。");
+            }
+            self.overlay_layout.set(layout);
             option_switch(ui, "在悬浮窗显示功能开关", &mut self.overlay_switches);
             if self.overlay_switches {
                 feature_hint(
@@ -2632,6 +2712,7 @@ impl App {
             overlay_enabled: self.overlay_enabled,
             overlay_switches: self.overlay_switches,
             overlay_opacity: self.overlay_opacity,
+            overlay_layout: self.overlay_layout.get(),
             crosshair: self.crosshair.settings.clone(),
         }
     }
@@ -2960,11 +3041,7 @@ impl App {
                             .color(MUTED),
                     );
                     if INPUT_TEST {
-                        ui.label(
-                            RichText::new("  悬浮窗抗锯齿测试版")
-                                .size(13.0)
-                                .color(ACCENT),
-                        );
+                        ui.label(RichText::new("  悬浮窗排序测试版").size(13.0).color(ACCENT));
                     }
                     ui.add_space(4.);
                     ui.separator();
@@ -3397,6 +3474,117 @@ fn section_title(ui: &mut egui::Ui, icon: &str, label: &str) {
     ui.add_space(4.);
 }
 
+fn overlay_item_editor(ui: &mut egui::Ui, layout: &mut overlay::Layout) {
+    const ROW: f32 = 34.;
+    const COUNT: usize = overlay::FEATURES.len();
+    let (list, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW * COUNT as f32),
+        egui::Sense::hover(),
+    );
+    let mut movement = None;
+    for (index, (name, bit)) in layout.order.rows(overlay::ALL_ITEMS).enumerate() {
+        let y = list.top() + ROW * (index as f32 + 0.5);
+        let at = |x, w| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(w, ROW - 2.));
+        let row = at(list.center().x, list.width());
+        let handle = at(list.left() + 17., 34.);
+        // The drag follows the feature, even when it moves to a different row.
+        let drag = ui
+            .interact(
+                handle,
+                ui.id().with(("overlay-sort", bit)),
+                egui::Sense::drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        let active = drag.dragged();
+        if active || ui.rect_contains_pointer(row) {
+            ui.painter()
+                .rect_filled(row, 6., if active { CONTROL_ACTIVE } else { CONTROL });
+        }
+        ui.painter().text(
+            handle.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::DOTS_SIX_VERTICAL,
+            icon_font(18.),
+            if active || drag.hovered() {
+                ACCENT
+            } else {
+                MUTED
+            },
+        );
+        if active || drag.drag_stopped() {
+            if active {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                let to = (((pointer.y - list.top()) / ROW).floor() as usize).min(COUNT - 1);
+                if to != index {
+                    movement = Some((index, to));
+                }
+                if active && !ui.clip_rect().contains(pointer) {
+                    ui.scroll_to_rect(row.translate(egui::vec2(0., pointer.y - y)), None);
+                }
+            }
+        }
+        let mut checked = layout.items & bit != 0;
+        let label = RichText::new(name).color(if checked { TEXT } else { MUTED });
+        let check = at(list.left() + 116., 154.).translate(egui::vec2(0., -2.));
+        if ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(check)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| ui.checkbox(&mut checked, label).changed(),
+            )
+            .inner
+        {
+            layout.items ^= bit;
+        }
+        for (x, icon, tip, to) in [
+            (
+                list.right() - 52.,
+                icons::ARROW_UP,
+                "上移",
+                index.saturating_sub(1),
+            ),
+            (
+                list.right() - 18.,
+                icons::ARROW_DOWN,
+                "下移",
+                (index + 1).min(COUNT - 1),
+            ),
+        ] {
+            let area = at(x, 32.);
+            let response = ui.interact(area, ui.id().with((bit, tip)), egui::Sense::click());
+            let color = if to == index {
+                BORDER
+            } else if response.hovered() {
+                ACCENT
+            } else {
+                MUTED
+            };
+            ui.painter().text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                icon,
+                icon_font(16.),
+                color,
+            );
+            if to != index
+                && response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tip)
+                    .clicked()
+            {
+                movement = Some((index, to));
+            }
+        }
+    }
+    if let Some((from, to)) = movement {
+        layout.order.move_to(from, to);
+        ui.ctx().request_repaint();
+    }
+}
+
 fn option_switch(ui: &mut egui::Ui, label: &str, enabled: &mut bool) {
     row_with_width(ui, label, 46., |ui| {
         let (_, response) =
@@ -3772,7 +3960,7 @@ fn main() -> eframe::Result<()> {
                     }
                 }
             }
-            match overlay::Overlay::create(app.overlay_opacity) {
+            match overlay::Overlay::create(app.overlay_opacity, app.overlay_layout.clone()) {
                 Ok(overlay) => app.overlay = Some(overlay),
                 Err(error) => {
                     app.error
@@ -4000,6 +4188,50 @@ mod tests {
     }
 
     #[test]
+    fn drag_and_arrow_reorder_without_changing_visible_items() {
+        let ctx = egui::Context::default();
+        setup_style(&ctx);
+        let mut layout = overlay::Layout {
+            items: PICKUP_ENABLED | SIDE_ENABLED,
+            ..Default::default()
+        };
+        let mut render = |events| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500., 450.),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none())
+                    .show(ctx, |ui| overlay_item_editor(ui, &mut layout));
+            });
+            layout
+        };
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let start = egui::pos2(17., 17.);
+        let end = egui::pos2(17., 17. + 34. * 3.);
+        render(vec![]);
+        render(vec![egui::Event::PointerMoved(start), press(start, true)]);
+        render(vec![egui::Event::PointerMoved(end)]);
+        let moved = render(vec![press(end, false)]);
+        assert_eq!(Vec::from(moved.order)[3], PICKUP_ENABLED);
+        let arrow = egui::pos2(448., end.y);
+        render(vec![egui::Event::PointerMoved(arrow), press(arrow, true)]);
+        let adjusted = render(vec![press(arrow, false)]);
+        assert_eq!(Vec::from(adjusted.order)[2], PICKUP_ENABLED);
+        assert_eq!(adjusted.items, PICKUP_ENABLED | SIDE_ENABLED);
+    }
+
+    #[test]
     fn overlay_changes_round_trip_without_changing_bindings() {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx);
@@ -4014,18 +4246,31 @@ mod tests {
             assert_eq!(app.enabled_mask(), start ^ ((bit << 1) - 1));
         }
         app.overlay_switches = false;
+        app.overlay_layout.set(overlay::Layout {
+            items: WHIP_ENABLED | QUICK_ENABLED,
+            order: overlay::Order::from(vec![QUICK_ENABLED, WHIP_ENABLED]),
+            ..Default::default()
+        });
         let mut storage = TestStorage::default();
         eframe::App::save(&mut app, &mut storage);
         let mut reopened = App::new(&ctx);
         reopened.restore(&storage);
         assert_eq!(reopened.enabled_mask(), start ^ all);
         assert!(!reopened.overlay_switches);
+        assert_eq!(reopened.overlay_layout.get(), app.overlay_layout.get());
         assert_eq!(
             reopened.trigger_bindings().map(|(_, k)| k.code),
             app.trigger_bindings().map(|(_, k)| k.code)
         );
         let mut legacy = serde_json::to_value(app.saved_settings()).unwrap();
         legacy.as_object_mut().unwrap().remove("overlay_switches");
+        legacy.as_object_mut().unwrap().remove("overlay_layout");
+        assert_eq!(
+            serde_json::from_value::<SavedSettings>(legacy.clone())
+                .unwrap()
+                .overlay_layout,
+            overlay::Layout::default()
+        );
         assert!(
             serde_json::from_value::<SavedSettings>(legacy)
                 .unwrap()

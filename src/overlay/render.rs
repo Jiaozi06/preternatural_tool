@@ -1,6 +1,6 @@
 //! Direct2D draws straight into a premultiplied bitmap. GDI only supplies the
 //! memory DC required by UpdateLayeredWindow, including the translucent corners.
-use super::{wide, FEATURES, HEADING, HEIGHT, ROW, SWITCH_W, SWITCH_X, WIDTH};
+use super::{wide, Order, HEADING, ROW, SWITCH_W, SWITCH_X, WIDTH};
 use std::io;
 use std::mem::size_of;
 use std::ptr::{null, null_mut, NonNull};
@@ -19,6 +19,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Appearance {
+    pub items: usize,
+    pub order: Order,
     pub bound: usize,
     pub mask: usize,
     pub cooldown: usize,
@@ -74,10 +76,10 @@ struct Surface {
 }
 
 impl Surface {
-    fn new(dpi: u32) -> io::Result<Self> {
+    fn new(dpi: u32, height: i32) -> io::Result<Self> {
         let size = SIZE {
             cx: super::pixels(WIDTH, dpi),
-            cy: super::pixels(HEIGHT, dpi),
+            cy: super::pixels(height, dpi),
         };
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -160,6 +162,7 @@ impl Drop for Surface {
 
 pub(super) struct Renderer {
     pub dpi: u32,
+    pub height: i32,
     target: Com<ID2D1DCRenderTarget>,
     brush: Com<ID2D1SolidColorBrush>,
     label: Com<IDWriteTextFormat>,
@@ -190,8 +193,8 @@ fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D1_RECT_F {
 }
 
 impl Renderer {
-    pub fn new(dpi: u32) -> io::Result<Self> {
-        let surface = Surface::new(dpi)?;
+    pub fn new(dpi: u32, height: i32) -> io::Result<Self> {
+        let surface = Surface::new(dpi, height)?;
         unsafe {
             let factory = Com::<ID2D1Factory>::create(|out| {
                 D2D1CreateFactory(
@@ -250,6 +253,7 @@ impl Renderer {
             };
             Ok(Self {
                 dpi,
+                height,
                 target,
                 brush,
                 surface,
@@ -307,15 +311,7 @@ impl Renderer {
                 rect(center - 27., y - 13., center + 27., y + 13.),
             )
         } else {
-            (
-                &self.label,
-                rect(
-                    if y < HEADING as f32 { 14. } else { 32. },
-                    y - 13.,
-                    SWITCH_X as f32,
-                    y + 13.,
-                ),
-            )
+            (&self.label, rect(32., y - 13., SWITCH_X as f32, y + 13.))
         };
         unsafe {
             self.target.DrawText(
@@ -331,13 +327,18 @@ impl Renderer {
     }
     fn draw(&self, view: Appearance) -> io::Result<()> {
         let w = WIDTH as f32;
-        let h = HEIGHT as f32;
+        let h = self.height as f32;
         unsafe {
             self.target.BeginDraw();
             self.target.Clear(null());
         }
         self.rounded(rect(0., 0., w, h), 14., rgb(63, 77, 96));
         self.rounded(rect(1., 1., w - 1., h - 1.), 13., rgb(23, 30, 42));
+        for x in [15., 21.] {
+            for y in [13., 19., 25.] {
+                self.circle(x, y, 1.6, MUTED);
+            }
+        }
         self.text("功能状态", 19., false, rgb(228, 236, 247));
         self.text(
             if view.switches { "开关" } else { "状态" },
@@ -352,7 +353,7 @@ impl Renderer {
                 self.color(rgb(49, 62, 80)),
             );
         }
-        for (i, (label, bit)) in FEATURES.iter().copied().enumerate() {
+        for (i, (label, bit)) in view.order.rows(view.items).enumerate() {
             let cy = (HEADING + ROW * i as i32 + ROW / 2) as f32;
             let bound = view.bound & bit != 0;
             let on = view.mask & bit != 0;
@@ -419,8 +420,54 @@ mod tests {
     }
 
     #[test]
+    fn filtered_panel_shrinks_and_preserves_status_colors() {
+        let items = PICKUP_ENABLED | WHIP_SWITCH_ENABLED | QUICK_ENABLED | SIDE_ENABLED;
+        let view = Appearance {
+            items,
+            order: Order::default(),
+            bound: items,
+            mask: items & !SIDE_ENABLED,
+            cooldown: WHIP_SWITCH_ENABLED,
+            switches: true,
+            opacity: 255,
+        };
+        let renderer = Renderer::new(96, super::super::panel_height(items)).unwrap();
+        renderer.draw(view).unwrap();
+        let frame = capture(&renderer);
+        assert_eq!(frame.height(), (HEADING + 4 * ROW + 8) as u32);
+        let dot = |i| frame.get_pixel(18, (HEADING + i * ROW + ROW / 2) as u32);
+        assert!(dot(0)[1] > dot(0)[0]);
+        assert!(dot(1)[0] > dot(1)[1] && dot(1)[1] > 150);
+        assert!(dot(2)[1] > dot(2)[0]);
+        assert!(dot(3)[0] > dot(3)[1] && dot(3)[1] < 150);
+        let mut sorted = view;
+        sorted.order.move_to(9, 0);
+        sorted.order.move_to(9, 0);
+        renderer.draw(sorted).unwrap();
+        let reordered = capture(&renderer);
+        assert_eq!(
+            reordered.get_pixel(18, (HEADING + ROW + ROW / 2) as u32),
+            dot(3)
+        );
+        assert_eq!(
+            reordered.get_pixel(18, (HEADING + 3 * ROW + ROW / 2) as u32),
+            dot(1)
+        );
+        if let Some(path) = std::env::var_os("LVWAN_OVERLAY_PREVIEW") {
+            reordered
+                .save(std::path::Path::new(&path).join("overlay-sorted.png"))
+                .unwrap();
+            frame
+                .save(std::path::Path::new(&path).join("overlay-layout.png"))
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn panel_has_transparent_smooth_edges_and_state_changes() {
         let view = Appearance {
+            items: super::super::ALL_ITEMS,
+            order: Order::default(),
             bound: !GUN_ENABLED,
             mask: PICKUP_ENABLED | QUICK_ENABLED | WHIP_SWITCH_ENABLED | SIDE_ENABLED,
             cooldown: WHIP_SWITCH_ENABLED,
@@ -428,7 +475,7 @@ mod tests {
             opacity: 255,
         };
         for dpi in [96, 120, 144, 192] {
-            let renderer = Renderer::new(dpi).unwrap();
+            let renderer = Renderer::new(dpi, super::super::panel_height(view.items)).unwrap();
             renderer.draw(view).unwrap();
             let frame = capture(&renderer);
             if let Some(path) = std::env::var_os("LVWAN_OVERLAY_PREVIEW") {

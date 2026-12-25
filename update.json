@@ -1,11 +1,11 @@
 {
-  "version": "1.6.11",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.11",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.11/LvwanToolbox-v1.6.11.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.11/LvwanToolbox-v1.6.11.exe",
+  "version": "1.6.12",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.12",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.12/LvwanToolbox-v1.6.12.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.12/LvwanToolbox-v1.6.12.exe",
   "changelog": [
-    "功能悬浮窗新增独立开关。游戏光标可见时，点击右侧开关即可启用或停用对应功能，收起到托盘后也能操作。",
-    "开关状态与主界面同步并自动保存。可在设置中关闭悬浮窗开关，仅显示功能状态。",
-    "悬浮窗改用 Direct2D 和 DirectWrite 绘制，改善文字清晰度和圆角、状态点、开关的锯齿，并适配显示器缩放比例。"
+    "按住功能悬浮窗顶部即可拖动，松手后自动记住位置。可在设置中恢复默认位置。",
+    "在「设置 → 功能悬浮窗 → 显示项目与顺序」中勾选要显示的功能。悬浮窗高度随项目数量调整，隐藏项目不影响热键。",
+    "支持拖动左侧手柄排序，也可点击上下箭头微调。顺序自动保存，恢复默认顺序会保留勾选状态和悬浮窗位置。"
   ]
 }
