@@ -1,12 +1,12 @@
 {
-  "version": "1.6.14",
-  "sha256": "576bc38fe613bc13090dca5d556dccc0f4f7e8dea1401b3f3f1d97e48fa65c81",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.14",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.14/LvwanToolbox-v1.6.14.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.14/LvwanToolbox-v1.6.14.exe",
+  "version": "1.6.15",
+  "sha256": "bcd5ddb17b7bb4c97f0814b9d8b7ad8bedeff92130ddf55cd7038d87a79a8e24",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.15",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.15/LvwanToolbox-v1.6.15.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.15/LvwanToolbox-v1.6.15.exe",
   "changelog": [
-    "从 v1.6.13 或更早版本升级到本版后，仍需手动退出并重新打开工具箱一次。",
-    "从本版起，在启动提示或设置页点击「更新并重启工具箱」，更新成功后会自动保存配置、释放热键并重启。新版按「启动软件时自动开启热键」设置运行。",
-    "镜像更新会从 GitHub 官方源获取 SHA-256 校验值。无法获取或校验不通过时会停止更新，保留当前版本。"
+    "设置页新增「开机自启」，默认关闭。开启后，当前账号登录 Windows 时会自动以管理员权限启动工具箱。关闭开关会删除对应的登录任务。",
+    "「启动软件时自动开启热键」可单独设置。两个开关同时打开，登录后工具箱会等待已选游戏进入前台。",
+    "手动移动或重命名程序后，可在「开机自启」下点击「改用当前版本」，更新自启路径。"
   ]
 }

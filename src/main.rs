@@ -12,6 +12,7 @@ mod multi_instance;
 mod overlay;
 mod processes;
 mod shortcuts;
+mod startup;
 mod tray;
 mod updates;
 mod whip;
@@ -258,6 +259,7 @@ struct App {
     apps_refreshed: Option<Instant>,
     worker: Option<Worker>,
     auto_start_hotkeys: bool,
+    startup_status: Option<Result<startup::Status, String>>,
     tray: Option<tray::Tray>,
     power_epoch: Arc<AtomicUsize>,
     overlay: Option<overlay::Overlay>,
@@ -732,6 +734,7 @@ impl App {
             apps_refreshed: None,
             worker: None,
             auto_start_hotkeys: false,
+            startup_status: None,
             tray: None,
             power_epoch: Arc::new(AtomicUsize::new(0)),
             overlay: None,
@@ -2328,6 +2331,58 @@ impl App {
         self.multi_instance.show(ui, directory.as_deref());
     }
 
+    fn startup_options(&mut self, ui: &mut egui::Ui) {
+        let status = self
+            .startup_status
+            .get_or_insert_with(|| startup::apply(None));
+        let mut refresh = false;
+        let mut change = None;
+        match status {
+            Ok(state) => {
+                let was_enabled = *state != startup::Status::Off;
+                let mut enabled = was_enabled;
+                feature_header(ui, icons::POWER, "开机自启", &mut enabled);
+                if enabled != was_enabled {
+                    change = Some(enabled);
+                }
+                if *state == startup::Status::OtherPath {
+                    row(ui, "自启项指向其他路径", |ui| {
+                        if ui
+                            .add_sized(field_size(), egui::Button::new("改用当前版本"))
+                            .clicked()
+                        {
+                            change = Some(true);
+                        }
+                    });
+                } else {
+                    feature_description(
+                        ui,
+                        "当前用户登录 Windows 后，自动以管理员权限启动工具箱。",
+                    );
+                }
+            }
+            Err(message) => {
+                row(ui, section_label(icons::POWER, "开机自启"), |ui| {
+                    refresh = ui
+                        .add_sized(field_size(), egui::Button::new("重新读取"))
+                        .clicked();
+                });
+                ui.colored_label(CORAL, message.as_str());
+            }
+        }
+        if refresh || change.is_some() {
+            *status = startup::apply(change);
+            ui.ctx().request_repaint();
+        }
+        ui.separator();
+        feature_header(
+            ui,
+            icons::LIGHTNING,
+            "启动软件时自动开启热键",
+            &mut self.auto_start_hotkeys,
+        );
+    }
+
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         if !INPUT_TEST
             && self.online_manifest.is_none()
@@ -2510,14 +2565,7 @@ impl App {
         ui.add_space(12.0);
         self.crosshair_settings(ui);
         ui.add_space(12.0);
-        card(ui, |ui| {
-            feature_header(
-                ui,
-                icons::LIGHTNING,
-                "启动软件时自动开启热键",
-                &mut self.auto_start_hotkeys,
-            );
-        });
+        card(ui, |ui| self.startup_options(ui));
         ui.add_space(12.0);
         card(ui, |ui| {
             row(ui, section_label(icons::PULSE, "输入诊断"), |ui| {
@@ -2827,6 +2875,9 @@ impl eframe::App for App {
 
 impl App {
     fn draw(&mut self, ctx: &egui::Context) {
+        if self.page != Page::Settings {
+            self.startup_status = None;
+        }
         self.sync_overlay();
         if self
             .tray
@@ -3945,6 +3996,13 @@ fn main() -> eframe::Result<()> {
     }
     let _instance = match instance::Instance::acquire() {
         Ok(Some(instance)) => instance,
+        Ok(None)
+            if std::env::args_os()
+                .nth(1)
+                .is_some_and(|arg| arg == startup::ARG) =>
+        {
+            return Ok(());
+        }
         Ok(None) => {
             startup_message(
                 "已有工具箱在运行。请关闭原窗口，或在托盘图标上右键选择「退出」，再打开本版。",
