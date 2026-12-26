@@ -1,3 +1,4 @@
+use crate::discard::{self, Discard};
 use crate::flight::{QuickFlight, SideFlight};
 use crate::guns::{self, GunCycle};
 use crate::processes::{self, ForegroundTarget};
@@ -25,11 +26,13 @@ pub const WHIP_SWITCH_ENABLED: usize = 32;
 pub const SPIN_ENABLED: usize = 64;
 pub const WHIP_NO_SLOW_ENABLED: usize = 128;
 pub const GUN_ENABLED: usize = 256;
-pub const F_REPEAT_ENABLED: usize = 1 << crate::windows::HOTKEY_COUNT;
+pub const F_REPEAT_ENABLED: usize = 1 << 9;
+pub const DISCARD_ENABLED: usize = 1 << 10;
 
 pub struct Settings {
     pub pickup: u32,
     pub pickup_interval_ms: u32,
+    pub discard: discard::Config,
     pub spear: u32,
     pub weapon: u32,
     pub swap: u32,
@@ -215,7 +218,10 @@ pub fn run(
         settings.spin,
         settings.whip_no_slow,
         settings.gun_key,
+        0, // F repeat has its own pass-through handling. Keep its saved overlay bit.
+        discard::VK_G,
     ])?;
+    let mut discard = Discard::new(settings.discard, discard::emit);
     let f = scan(VK_F)?;
     let pickup_interval = Duration::from_millis(u64::from(settings.pickup_interval_ms));
     let mut spear = Spear::new(settings)?;
@@ -285,8 +291,8 @@ pub fn run(
         if target_pid != 0 && !focused {
             hotkeys.suspend();
         }
-        let (enabled, down) = if focused { (enabled, down) } else { (0, 0) };
-        let pressed = pressed & enabled;
+        let (enabled, mut down) = if focused { (enabled, down) } else { (0, 0) };
+        let mut pressed = pressed & enabled;
         let left_pressed = hotkeys.take_left_press();
         let left_down = hotkeys.left_down();
         let space_down = hotkeys.space_down();
@@ -294,6 +300,33 @@ pub fn run(
         previous_target = target_pid;
         let instant_locked = spear.active() || whip_switch.active() || guns.active();
         let now = Instant::now();
+        if enabled & DISCARD_ENABLED == 0
+            || changed_target
+            || instant_locked
+            || whip.active()
+            || whip_no_slow.active()
+            || quick.active()
+        {
+            discard.cancel()?;
+        } else {
+            discard.update(
+                pressed & DISCARD_ENABLED != 0,
+                down & DISCARD_ENABLED != 0,
+                now,
+            )?;
+        }
+        if discard.active() {
+            // Don't let a second macro change the selected slot mid-discard.
+            let slot_actions = QUICK_ENABLED
+                | WHIP_ENABLED
+                | WHIP_SWITCH_ENABLED
+                | WHIP_NO_SLOW_ENABLED
+                | GUN_ENABLED
+                | SPEAR_ENABLED
+                | PICKUP_ENABLED;
+            pressed &= !slot_actions;
+            down &= !slot_actions;
+        }
         if enabled & WHIP_NO_SLOW_ENABLED == 0 {
             whip_no_slow.cancel()?;
         } else {
@@ -411,7 +444,8 @@ pub fn run(
                 settings.gun_auto_attack,
             )?;
         }
-        let cooling = (usize::from(spear.active()) * SPEAR_ENABLED)
+        let cooling = (usize::from(discard.active()) * DISCARD_ENABLED)
+            | (usize::from(spear.active()) * SPEAR_ENABLED)
             | (usize::from(whip_switch.active()) * WHIP_SWITCH_ENABLED)
             | (usize::from(whip_no_slow.active()) * WHIP_NO_SLOW_ENABLED)
             | (usize::from(guns.active()) * GUN_ENABLED);

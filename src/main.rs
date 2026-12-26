@@ -3,6 +3,7 @@
 mod crosshair;
 mod dashboard;
 mod diagnostics;
+mod discard;
 mod flight;
 mod game_install;
 mod guns;
@@ -23,8 +24,8 @@ use egui_phosphor::regular as icons;
 use flight::{DEFAULT_JET_DELAY_MS, DEFAULT_SIDE_MS};
 use macros::{
     keyboard_key, Settings, DEFAULT_DELAYS, DEFAULT_PICKUP_INTERVAL_MS, DEFAULT_SWITCH_COOLDOWN_MS,
-    F_REPEAT_ENABLED, GUN_ENABLED, PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED, SPEAR_ENABLED,
-    SPIN_ENABLED, WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
+    DISCARD_ENABLED, F_REPEAT_ENABLED, GUN_ENABLED, PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED,
+    SPEAR_ENABLED, SPIN_ENABLED, WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::PathBuf;
@@ -59,7 +60,7 @@ const WINDOW_TITLE: &str = if INPUT_TEST {
     concat!(
         "绿玩变异工具箱 v",
         env!("CARGO_PKG_VERSION"),
-        " 更新重启测试版 ©Jiaozi"
+        " 一键丢弃测试版 ©Jiaozi"
     )
 } else {
     concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi")
@@ -197,6 +198,7 @@ struct App {
     pickup_enabled: bool,
     f_repeat_enabled: bool,
     pickup_interval_ms: u32,
+    discard: discard::Config,
     spear: Binding,
     spear_enabled: bool,
     weapon: u8,
@@ -334,6 +336,7 @@ impl Page {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HotkeyField {
     Pickup,
+    Discard,
     Spear,
     Quick,
     Carry,
@@ -350,6 +353,7 @@ impl HotkeyField {
     fn name(self) -> &'static str {
         match self {
             Self::Pickup => "快捷拾取",
+            Self::Discard => "一键丢弃",
             Self::Spear => "长枪瞬切",
             Self::Quick => "快速飞",
             Self::Carry => "抱人键",
@@ -433,6 +437,8 @@ struct SavedSettings {
     #[serde(default = "enabled_by_default")]
     f_repeat_enabled: bool,
     pickup_interval_ms: u32,
+    #[serde(default)]
+    discard: Option<discard::Config>,
     spear: u32,
     #[serde(default = "enabled_by_default")]
     spear_enabled: bool,
@@ -670,6 +676,7 @@ impl App {
             pickup_enabled: true,
             f_repeat_enabled: true,
             pickup_interval_ms: DEFAULT_PICKUP_INTERVAL_MS,
+            discard: discard::Config::default(),
             spear: Binding::new(u32::from(b'H'), "H"),
             spear_enabled: true,
             weapon: 1,
@@ -787,6 +794,7 @@ impl App {
         Ok(Settings {
             pickup,
             pickup_interval_ms: self.pickup_interval_ms,
+            discard: self.discard,
             spear,
             weapon: u32::from(b'0' + self.weapon),
             swap: u32::from(b'0' + self.swap),
@@ -852,6 +860,10 @@ impl App {
             self.gun_cooldown_ms = guns.cooldown_ms.min(60_000);
         }
         self.pickup_interval_ms = saved.pickup_interval_ms.max(1);
+        if let Some(config) = saved.discard {
+            self.discard.hold_ms = config.hold_ms.clamp(1, 60_000);
+            self.discard.interval_ms = config.interval_ms.clamp(2, 1000);
+        }
         self.delays = saved.delays;
         self.delays[2] = self.delays[2].max(20);
         self.delays[4] = self.delays[4].max(20);
@@ -984,6 +996,8 @@ impl App {
                 self.gun_slots = guns.slots;
             }
         }
+        self.discard.enabled =
+            saved.discard.is_some_and(|config| config.enabled) && self.g_owner().is_none();
         self.quick_enabled = flight.quick_enabled;
         self.side_enabled = flight.side_enabled;
         self.quick_carry_enabled = flight.quick_carry_enabled;
@@ -1014,8 +1028,9 @@ impl App {
     }
 
     fn enabled_mask(&self) -> usize {
-        (usize::from(self.pickup_enabled) * PICKUP_ENABLED)
+        (usize::from(self.pickup_enabled && self.pickup.code != 0) * PICKUP_ENABLED)
             | (usize::from(self.f_repeat_enabled) * F_REPEAT_ENABLED)
+            | (usize::from(self.discard.enabled) * DISCARD_ENABLED)
             | (usize::from(self.spear_enabled) * SPEAR_ENABLED)
             | (usize::from(self.quick_enabled) * QUICK_ENABLED)
             | (usize::from(self.side_enabled) * SIDE_ENABLED)
@@ -1028,12 +1043,10 @@ impl App {
 
     fn bound_mask(&self) -> usize {
         // trigger_bindings has the same bit order as Hotkeys::install.
-        self.trigger_bindings()
-            .iter()
-            .enumerate()
-            .fold(F_REPEAT_ENABLED, |mask, (i, (_, key))| {
-                mask | (usize::from(key.code != 0) << i)
-            })
+        self.trigger_bindings().iter().enumerate().fold(
+            F_REPEAT_ENABLED | (usize::from(self.g_owner().is_none()) * DISCARD_ENABLED),
+            |mask, (i, (_, key))| mask | (usize::from(key.code != 0) << i),
+        )
     }
 
     fn sync_overlay(&mut self) {
@@ -1050,6 +1063,7 @@ impl App {
         for (bit, enabled) in [
             (PICKUP_ENABLED, &mut self.pickup_enabled),
             (F_REPEAT_ENABLED, &mut self.f_repeat_enabled),
+            (DISCARD_ENABLED, &mut self.discard.enabled),
             (SPEAR_ENABLED, &mut self.spear_enabled),
             (QUICK_ENABLED, &mut self.quick_enabled),
             (SIDE_ENABLED, &mut self.side_enabled),
@@ -1300,6 +1314,7 @@ impl App {
         };
         let enabled = match field {
             HotkeyField::Pickup => self.pickup_enabled,
+            HotkeyField::Discard => false,
             HotkeyField::Spear | HotkeyField::Attack => self.spear_enabled,
             HotkeyField::Quick => self.quick_enabled,
             HotkeyField::Carry => self.quick_enabled && self.quick_carry_enabled,
@@ -1369,12 +1384,17 @@ impl App {
             self.error = Some("空格用于停止快速飞，请为飞行选择其他热键。".into());
             return false;
         }
-        let bindings = self.trigger_bindings();
         self.listening = None;
         self.error = None;
         if !matches!(field, HotkeyField::Attack | HotkeyField::Carry) {
-            if let Some((occupied_by, _)) = bindings
+            if let Some((occupied_by, _)) = self
+                .trigger_bindings()
                 .into_iter()
+                .chain(
+                    self.discard
+                        .enabled
+                        .then_some((HotkeyField::Discard, Binding::new(discard::VK_G, "G"))),
+                )
                 .find(|(other, assigned)| *other != field && binding.code == assigned.code)
             {
                 self.hotkey_conflict = Some(HotkeyConflict {
@@ -1385,7 +1405,7 @@ impl App {
                 return true;
             }
         }
-        *self.binding_mut(field) = binding;
+        self.set_binding(field, binding);
         mouse_click
     }
 
@@ -1403,8 +1423,19 @@ impl App {
         ]
     }
 
-    fn binding_mut(&mut self, field: HotkeyField) -> &mut Binding {
-        match field {
+    fn g_owner(&self) -> Option<HotkeyField> {
+        self.trigger_bindings()
+            .into_iter()
+            .find(|(_, key)| key.code == discard::VK_G)
+            .map(|(field, _)| field)
+    }
+
+    fn set_binding(&mut self, field: HotkeyField, binding: Binding) {
+        let target = match field {
+            HotkeyField::Discard => {
+                self.discard.enabled = binding.code == discard::VK_G;
+                return;
+            }
             HotkeyField::Pickup => &mut self.pickup,
             HotkeyField::Spear => &mut self.spear,
             HotkeyField::Quick => &mut self.quick,
@@ -1416,14 +1447,15 @@ impl App {
             HotkeyField::WhipNoSlow => &mut self.whip_no_slow,
             HotkeyField::Gun => &mut self.gun_key,
             HotkeyField::Attack => &mut self.attack,
-        }
+        };
+        *target = binding;
     }
 
     fn resolve_hotkey_conflict(&mut self, confirmed: bool) {
         if let Some(conflict) = self.hotkey_conflict.take() {
             if confirmed {
-                *self.binding_mut(conflict.occupied_by) = Binding::UNBOUND;
-                *self.binding_mut(conflict.destination) = conflict.binding;
+                self.set_binding(conflict.occupied_by, Binding::UNBOUND);
+                self.set_binding(conflict.destination, conflict.binding);
             }
         }
     }
@@ -1445,10 +1477,14 @@ impl App {
                     conflict.destination.name(),
                     conflict.binding.label,
                 ));
-                ui.label(format!(
-                    "该热键已被「{}」占用。继续设置会解除该功能的热键。",
-                    conflict.occupied_by.name(),
-                ));
+                if conflict.occupied_by == HotkeyField::Discard {
+                    ui.label("G 已用于「一键丢弃」。继续设置会关闭一键丢弃。");
+                } else {
+                    ui.label(format!(
+                        "该热键已被「{}」占用。继续设置会解除该功能的热键。",
+                        conflict.occupied_by.name()
+                    ));
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("取消").clicked() {
@@ -1471,6 +1507,7 @@ impl App {
         let listening = self.listening == Some(field);
         let label = match field {
             HotkeyField::Pickup => self.pickup.label,
+            HotkeyField::Discard => "G",
             HotkeyField::Spear => self.spear.label,
             HotkeyField::Quick => self.quick.label,
             HotkeyField::Carry => self.quick_carry_key.label,
@@ -2331,6 +2368,54 @@ impl App {
         self.multi_instance.show(ui, directory.as_deref());
     }
 
+    fn set_discard(&mut self, enabled: bool) {
+        if enabled {
+            if let Some(occupied_by) = self.g_owner() {
+                self.hotkey_conflict = Some(HotkeyConflict {
+                    destination: HotkeyField::Discard,
+                    occupied_by,
+                    binding: Binding::new(discard::VK_G, "G"),
+                });
+                return;
+            }
+        }
+        self.discard.enabled = enabled;
+    }
+
+    fn discard_options(&mut self, ui: &mut egui::Ui) {
+        let mut enabled = self.discard.enabled;
+        let locked = self.worker.is_some() && self.g_owner().is_some();
+        ui.add_enabled_ui(!locked, |ui| {
+            feature_header(ui, icons::TRASH, "一键丢弃", &mut enabled);
+        });
+        if enabled != self.discard.enabled {
+            self.set_discard(enabled);
+        }
+        if locked {
+            feature_description(ui, "G 已被占用，请先停止热键再调整。");
+        }
+        if !self.discard.enabled {
+            return;
+        }
+        feature_hint(
+            ui,
+            "按下 G 立即丢弃当前物品。长按达标后再依次丢弃 1～7 格，松手也会完成本轮。",
+        );
+        ui.add_enabled_ui(self.worker.is_none(), |ui| {
+            for (label, value, range) in [
+                ("长按 G 触发时间", &mut self.discard.hold_ms, 1..=60_000),
+                ("按键间隔", &mut self.discard.interval_ms, 2..=1000),
+            ] {
+                row(ui, label, |ui| {
+                    ui.add_sized(
+                        field_size(),
+                        egui::DragValue::new(value).suffix(" ms").range(range),
+                    );
+                });
+            }
+        });
+    }
+
     fn startup_options(&mut self, ui: &mut egui::Ui) {
         let status = self
             .startup_status
@@ -2720,6 +2805,7 @@ impl App {
             pickup_enabled: self.pickup_enabled,
             f_repeat_enabled: self.f_repeat_enabled,
             pickup_interval_ms: self.pickup_interval_ms,
+            discard: Some(self.discard),
             spear: self.spear.code,
             spear_enabled: self.spear_enabled,
             weapon: self.weapon,
@@ -3140,7 +3226,7 @@ impl App {
                             .color(MUTED),
                     );
                     if INPUT_TEST {
-                        ui.label(RichText::new("  更新重启测试版").size(13.0).color(ACCENT));
+                        ui.label(RichText::new("  一键丢弃测试版").size(13.0).color(ACCENT));
                     }
                     ui.add_space(4.);
                     ui.separator();
@@ -3294,6 +3380,8 @@ impl App {
                                             );
                                         }
                                     });
+                                    ui.add_space(12.0);
+                                    card(ui, |ui| self.discard_options(ui));
                                 });
                             });
                     });
@@ -4347,12 +4435,13 @@ mod tests {
     fn overlay_changes_round_trip_without_changing_bindings() {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx);
-        let all = (F_REPEAT_ENABLED << 1) - 1;
+        app.pickup = Binding::new(0x77, "F8");
+        let all = overlay::ALL_ITEMS;
         assert_eq!(app.bound_mask(), all & !GUN_ENABLED);
         app.gun_key = Binding::mouse(egui::PointerButton::Extra1);
         assert_eq!(app.bound_mask(), all);
         let start = app.enabled_mask();
-        for i in 0..=windows::HOTKEY_COUNT {
+        for i in 0..windows::HOTKEY_COUNT {
             let bit = 1 << i;
             app.toggle_features(bit);
             assert_eq!(app.enabled_mask(), start ^ ((bit << 1) - 1));
@@ -4388,6 +4477,38 @@ mod tests {
                 .unwrap()
                 .overlay_switches
         );
+    }
+
+    #[test]
+    fn discard_conflicts_are_confirmed_and_saved_without_reassigning_pickup() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        assert_eq!(app.bound_mask() & DISCARD_ENABLED, 0);
+        app.set_discard(true);
+        assert!(app.hotkey_conflict.is_some());
+        app.resolve_hotkey_conflict(false);
+        assert!(!app.discard.enabled);
+        assert_eq!(app.pickup.code, discard::VK_G);
+        app.set_discard(true);
+        app.resolve_hotkey_conflict(true);
+        assert!(app.discard.enabled);
+        assert_eq!(app.pickup.code, 0);
+        app.discard.hold_ms = 650;
+        app.discard.interval_ms = 55;
+        let mut storage = TestStorage::default();
+        eframe::App::save(&mut app, &mut storage);
+        let mut reopened = App::new(&ctx);
+        reopened.restore(&storage);
+        assert_eq!(reopened.pickup.code, 0);
+        assert!(reopened.discard.enabled);
+        assert_eq!(reopened.settings().unwrap().discard.hold_ms, 650);
+        assert_eq!(reopened.settings().unwrap().discard.interval_ms, 55);
+        reopened.listening = Some(HotkeyField::Pickup);
+        press(&ctx, &mut reopened, egui::Key::G);
+        assert!(reopened.hotkey_conflict.is_some());
+        reopened.resolve_hotkey_conflict(true);
+        assert!(!reopened.discard.enabled);
+        assert_eq!(reopened.pickup.code, discard::VK_G);
     }
 
     #[test]
@@ -4458,6 +4579,11 @@ mod tests {
         preset.target_path = "other.exe".into();
         preset.custom_game_directory = Some(PathBuf::from("other"));
         preset.pickup_interval_ms = 14;
+        preset.discard = Some(discard::Config {
+            enabled: true,
+            hold_ms: 800,
+            interval_ms: 60,
+        });
         preset.whip_switch_return_ms = 67;
         preset.flight.side_random_max_ms = 25;
         preset.spin.pixels = 18;
@@ -4465,6 +4591,8 @@ mod tests {
         expected.gun_cycle.as_mut().unwrap().delay_ms = 235;
         expected.gun_cycle.as_mut().unwrap().cooldown_ms = 280;
         expected.pickup_interval_ms = 14;
+        expected.discard.as_mut().unwrap().hold_ms = 800;
+        expected.discard.as_mut().unwrap().interval_ms = 60;
         expected.whip_switch_return_ms = 67;
         expected.flight.side_random_max_ms = 25;
         expected.spin.pixels = 18;

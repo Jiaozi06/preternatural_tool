@@ -177,7 +177,7 @@ pub fn mouse_button(vk: u32, up: bool) -> Option<Input> {
     Some(mouse(if up { down_flag << 1 } else { down_flag }, data))
 }
 
-pub const HOTKEY_COUNT: usize = 9;
+pub const HOTKEY_COUNT: usize = 11;
 static BINDINGS: [AtomicUsize; HOTKEY_COUNT] = [const { AtomicUsize::new(0) }; HOTKEY_COUNT];
 static SPACE_DOWN: AtomicUsize = AtomicUsize::new(0);
 static LEFT_PRESSED: AtomicBool = AtomicBool::new(false);
@@ -187,6 +187,7 @@ pub const VK_F: u32 = 0x46;
 static F_DOWN: AtomicBool = AtomicBool::new(false);
 static F_REPEAT: AtomicBool = AtomicBool::new(false);
 static F_PRESS_ID: AtomicUsize = AtomicUsize::new(0);
+static DISCARD_RELEASED: AtomicBool = AtomicBool::new(false);
 static ENABLED: AtomicUsize = AtomicUsize::new(0);
 static TARGET_PID: AtomicUsize = AtomicUsize::new(0);
 static PASSED_THROUGH: AtomicUsize = AtomicUsize::new(0);
@@ -248,6 +249,14 @@ fn matches_foreground() -> bool {
     pid != 0 && crate::processes::foreground_pid() as usize == pid
 }
 
+pub fn release_discard_trigger() -> io::Result<()> {
+    // The initial physical key-down already reached the game. End it before
+    // selecting 1 and ignore the later physical up during a synthetic G tap.
+    send(&[key(scan(crate::discard::VK_G)?, true)])?;
+    DISCARD_RELEASED.store(true, Relaxed);
+    Ok(())
+}
+
 fn handle_button(vk: u32, up: bool, foreground: bool) -> bool {
     if vk == 0 {
         return false;
@@ -259,10 +268,12 @@ fn handle_button(vk: u32, up: bool, foreground: bool) -> bool {
         return false;
     };
     let bit = 1 << index;
+    let discard = bit == crate::macros::DISCARD_ENABLED;
     if up {
         PASSED_THROUGH.fetch_and(!bit, Relaxed);
         BUTTONS.fetch_and(!bit, Relaxed);
-        return CAPTURED.fetch_and(!bit, Relaxed) & bit != 0;
+        let captured = CAPTURED.fetch_and(!bit, Relaxed) & bit != 0;
+        return captured && (!discard || DISCARD_RELEASED.swap(false, Relaxed));
     }
     // A held key keeps its original routing through auto-repeat and key-up.
     if CAPTURED.load(Relaxed) & bit != 0 {
@@ -271,13 +282,18 @@ fn handle_button(vk: u32, up: bool, foreground: bool) -> bool {
     if PASSED_THROUGH.load(Relaxed) & bit != 0 {
         return false;
     }
-    if !foreground || ENABLED.load(Relaxed) & bit == 0 {
+    if !foreground || ENABLED.load(Relaxed) & bit == 0 || (discard && shortcut_modifier_down()) {
         PASSED_THROUGH.fetch_or(bit, Relaxed);
         return false;
     }
+    if discard {
+        DISCARD_RELEASED.store(false, Relaxed);
+    }
     CAPTURED.fetch_or(bit, Relaxed);
     BUTTONS.fetch_or(bit | (bit << EDGE_SHIFT), Relaxed);
-    true
+    // G is also the native drop key. Pass the first down immediately,
+    // swallowing only Windows auto-repeat while we track the hold.
+    !discard
 }
 
 fn read_buttons(enabled: usize, is_down: impl Fn(u32) -> bool) -> (usize, usize) {
@@ -339,6 +355,12 @@ fn route_keyboard(code: i32, message: usize, data: isize) -> isize {
     unsafe { CallNextHookEx(null_mut(), code, message, data) }
 }
 
+fn shortcut_modifier_down() -> bool {
+    [0x11, 0x12, 0x5b, 0x5c]
+        .into_iter()
+        .any(|vk| unsafe { GetAsyncKeyState(vk) } < 0)
+}
+
 fn track_f(up: bool, foreground: bool) -> bool {
     if up {
         F_DOWN.store(false, Relaxed);
@@ -352,10 +374,11 @@ fn track_f(up: bool, foreground: bool) -> bool {
     let already_bound = BINDINGS.iter().enumerate().any(|(index, binding)| {
         enabled & (1 << index) != 0 && binding.load(Relaxed) == VK_F as usize
     });
-    let modified = [0x11, 0x12, 0x5b, 0x5c]
-        .into_iter()
-        .any(|vk| unsafe { GetAsyncKeyState(vk) } < 0);
-    if foreground && enabled & crate::macros::F_REPEAT_ENABLED != 0 && !already_bound && !modified {
+    if foreground
+        && enabled & crate::macros::F_REPEAT_ENABLED != 0
+        && !already_bound
+        && !shortcut_modifier_down()
+    {
         F_PRESS_ID.fetch_add(1, Relaxed);
         F_REPEAT.store(true, Relaxed);
     }
@@ -612,6 +635,9 @@ mod tests {
         let _guard = INPUT_STATE.lock().unwrap();
         for (index, binding) in BINDINGS.iter().enumerate() {
             let bit = 1 << index;
+            if bit == crate::macros::DISCARD_ENABLED {
+                continue;
+            }
             binding.store(71, Relaxed);
             ENABLED.store(bit, Relaxed);
             assert!(handle_button(71, false, true));
@@ -628,6 +654,26 @@ mod tests {
             assert_eq!(read_buttons(bit, |_| false), (0, 0));
             clear_bindings();
         }
+    }
+
+    #[test]
+    fn discard_passes_the_first_g_immediately_and_suppresses_only_repeats_and_redundant_up() {
+        let _guard = INPUT_STATE.lock().unwrap();
+        let bit = crate::macros::DISCARD_ENABLED;
+        let g = crate::discard::VK_G;
+        clear_bindings();
+        BINDINGS[bit.trailing_zeros() as usize].store(g as usize, Relaxed);
+        ENABLED.store(bit, Relaxed);
+        for long in [false, true] {
+            assert!(!handle_button(g, false, true));
+            assert_eq!(read_buttons(bit, |_| true), (bit, bit));
+            assert!(handle_button(g, false, true));
+            assert_eq!(read_buttons(bit, |_| true), (bit, 0));
+            DISCARD_RELEASED.store(long, Relaxed);
+            assert_eq!(handle_button(g, true, true), long);
+            assert_eq!(read_buttons(bit, |_| false), (0, 0));
+        }
+        clear_bindings();
     }
 
     #[test]

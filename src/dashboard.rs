@@ -47,8 +47,8 @@ impl App {
         let categories = [
             (
                 Page::Pickup,
-                "快捷拾取、长按 F 连点",
-                PICKUP_ENABLED | F_REPEAT_ENABLED,
+                "快捷拾取、长按 F 连点、一键丢弃",
+                PICKUP_ENABLED | F_REPEAT_ENABLED | DISCARD_ENABLED,
             ),
             (
                 Page::Battle,

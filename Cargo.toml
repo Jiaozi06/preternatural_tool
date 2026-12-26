@@ -1,6 +1,6 @@
 [package]
 name = "game-macro"
-version = "1.6.15"
+version = "1.6.16"
 edition = "2021"
 
 [features]

@@ -1,12 +1,12 @@
 {
-  "version": "1.6.15",
-  "sha256": "bcd5ddb17b7bb4c97f0814b9d8b7ad8bedeff92130ddf55cd7038d87a79a8e24",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.15",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.15/LvwanToolbox-v1.6.15.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.15/LvwanToolbox-v1.6.15.exe",
+  "version": "1.6.16",
+  "sha256": "3c5be731242481ad96bae6d681589928ff2828a00f03379918a88c85600793f5",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.16",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.16/LvwanToolbox-v1.6.16.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.16/LvwanToolbox-v1.6.16.exe",
   "changelog": [
-    "设置页新增「开机自启」，默认关闭。开启后，当前账号登录 Windows 时会自动以管理员权限启动工具箱。关闭开关会删除对应的登录任务。",
-    "「启动软件时自动开启热键」可单独设置。两个开关同时打开，登录后工具箱会等待已选游戏进入前台。",
-    "手动移动或重命名程序后，可在「开机自启」下点击「改用当前版本」，更新自启路径。"
+    "「拾取」页新增「一键丢弃」，默认关闭。按下 G 立即丢弃当前物品，长按达到设定时间后，再从 1 号格到 7 号格依次按数字键和 G。",
+    "每次长按只执行一轮，触发后松手仍会完成本轮。切出游戏、关闭功能或停止热键会中断。长按时间默认 500 ms，按键间隔默认 40 ms，两项都可以调整。",
+    "支持悬浮窗开关和配置保存。G 已被其他功能占用时会先弹窗确认，取消可保留原绑定。"
   ]
 }

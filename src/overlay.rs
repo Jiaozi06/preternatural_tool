@@ -1,7 +1,7 @@
 mod render;
 use crate::macros::{
-    F_REPEAT_ENABLED, GUN_ENABLED, PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED, SPEAR_ENABLED,
-    SPIN_ENABLED, WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
+    DISCARD_ENABLED, F_REPEAT_ENABLED, GUN_ENABLED, PICKUP_ENABLED, QUICK_ENABLED, SIDE_ENABLED,
+    SPEAR_ENABLED, SPIN_ENABLED, WHIP_ENABLED, WHIP_NO_SLOW_ENABLED, WHIP_SWITCH_ENABLED,
 };
 use crate::processes::ForegroundTarget;
 use render::{Appearance, Renderer};
@@ -23,7 +23,7 @@ const ROW: i32 = 28;
 const HEADING: i32 = 40;
 const SWITCH_X: i32 = WIDTH - 48;
 const SWITCH_W: i32 = 34;
-pub const FEATURES: [(&str, usize); 10] = [
+pub const FEATURES: [(&str, usize); 11] = [
     ("快捷拾取", PICKUP_ENABLED),
     ("长按 F 连点", F_REPEAT_ENABLED),
     ("长枪瞬切", SPEAR_ENABLED),
@@ -34,6 +34,7 @@ pub const FEATURES: [(&str, usize); 10] = [
     ("转圈圈", SPIN_ENABLED),
     ("快速飞", QUICK_ENABLED),
     ("左右飞", SIDE_ENABLED),
+    ("一键丢弃", DISCARD_ENABLED),
 ];
 pub const ALL_ITEMS: usize = (1 << FEATURES.len()) - 1;
 const HEADER: usize = 1 << FEATURES.len();
@@ -640,7 +641,12 @@ mod tests {
         input.place(origin, !GUN_ENABLED, 96, Layout::default());
         assert!(!input.left(center(6), false, || panic!("unbound")));
         let [x, y] = center(0);
-        for point in [[x - 40, y], [x, origin.1 - 1], [x, y + ROW / 2], center(10)] {
+        for point in [
+            [x - 40, y],
+            [x, origin.1 - 1],
+            [x, y + ROW / 2],
+            center(FEATURES.len() as i32),
+        ] {
             assert!(!input.left(point, false, || panic!("outside switch")));
         }
         assert!(!input.left(center(0), false, || false));
@@ -688,7 +694,7 @@ mod tests {
     fn old_layout_and_invalid_order_restore_each_feature_once() {
         let old: Layout = serde_json::from_str(r#"{"items":5}"#).unwrap();
         assert_eq!(old.order, Order::default());
-        let mut layout: Layout = serde_json::from_str(r#"{"order":[8,0,8,3,1024,4]}"#).unwrap();
+        let mut layout: Layout = serde_json::from_str(r#"{"order":[8,0,8,3,2048,4]}"#).unwrap();
         assert_eq!(
             &layout.order.0[..3],
             &[SIDE_ENABLED, QUICK_ENABLED, PICKUP_ENABLED]
