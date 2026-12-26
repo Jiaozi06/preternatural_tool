@@ -58,7 +58,7 @@ const WINDOW_TITLE: &str = if INPUT_TEST {
     concat!(
         "绿玩变异工具箱 v",
         env!("CARGO_PKG_VERSION"),
-        " 悬浮窗排序测试版 ©Jiaozi"
+        " 自动重连测试版 ©Jiaozi"
     )
 } else {
     concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi")
@@ -100,6 +100,7 @@ enum WorkerEvent {
 
 struct Worker {
     stop: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
     enabled: Arc<AtomicUsize>,
     cooldown: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
@@ -114,6 +115,8 @@ impl Worker {
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
+        let connected = Arc::new(AtomicBool::new(false));
+        let worker_connected = Arc::clone(&connected);
         let enabled = Arc::new(AtomicUsize::new(mask));
         let worker_enabled = Arc::clone(&enabled);
         let cooldown = Arc::new(AtomicUsize::new(0));
@@ -123,9 +126,13 @@ impl Worker {
             .name("macro-worker".into())
             .spawn(move || {
                 let _recorder = diagnostics::Recorder::start();
+                let mut focus = processes::ForegroundTarget::new(settings.target_path.clone());
+                let _ = sender.send(WorkerEvent::Ready);
                 while !worker_stop.load(Ordering::Relaxed) {
                     let epoch = power_epoch.load(Ordering::Relaxed);
-                    if epoch & 1 != 0 {
+                    // Stay armed without global hooks until the selected application
+                    // comes to the foreground. This also runs while hidden in the tray.
+                    if epoch & 1 != 0 || focus.matching_pid() == 0 {
                         thread::sleep(Duration::from_millis(25));
                         continue;
                     }
@@ -135,13 +142,13 @@ impl Worker {
                     };
                     let result = macros::run(
                         &settings,
+                        &mut focus,
                         should_stop,
                         &worker_enabled,
                         &worker_cooldown,
-                        || {
-                            let _ = sender.send(WorkerEvent::Ready);
-                        },
+                        || worker_connected.store(true, Ordering::Relaxed),
                     );
+                    worker_connected.store(false, Ordering::Relaxed);
                     worker_cooldown.store(0, Ordering::Relaxed);
                     if power_epoch.load(Ordering::Relaxed) != epoch {
                         continue;
@@ -149,6 +156,11 @@ impl Worker {
                     match result {
                         Ok(macros::RunExit::RefreshHooks) => continue,
                         Ok(macros::RunExit::Stopped) => {}
+                        Err(_) if !focus.alive() => {
+                            focus = processes::ForegroundTarget::new(settings.target_path.clone());
+                            thread::sleep(Duration::from_millis(25));
+                            continue;
+                        }
                         Err(error) => {
                             let _ = sender.send(WorkerEvent::Failed(error.to_string()));
                         }
@@ -158,6 +170,7 @@ impl Worker {
             })?;
         Ok(Self {
             stop,
+            connected,
             enabled,
             cooldown,
             thread: Some(thread),
@@ -1057,9 +1070,17 @@ impl App {
             return;
         }
         if self.target_path.is_empty() {
-            self.page = Page::Settings;
-            self.error = Some("请先选择运行进程。".into());
-            return;
+            if let Some((directory, _)) = self.effective_game_directory() {
+                self.target_path = directory
+                    .join(game_install::GAME_EXE)
+                    .to_string_lossy()
+                    .into_owned();
+                self.target_title = "超自然行动组".into();
+            } else {
+                self.page = Page::Settings;
+                self.error = Some("未找到游戏目录，请先选择目标窗口或设置游戏目录。".into());
+                return;
+            }
         }
         let result = self.settings().map_err(str::to_owned).and_then(|settings| {
             Worker::start(settings, self.enabled_mask(), Arc::clone(&self.power_epoch))
@@ -2375,7 +2396,10 @@ impl App {
                     });
                 },
             );
-            ui.colored_label(MUTED, "仅在所选应用位于前台时生效。");
+            ui.colored_label(
+                MUTED,
+                "仅在目标窗口位于前台时生效。游戏退出后自动等待，重新进入时恢复热键。",
+            );
             if self.worker.is_some() {
                 ui.colored_label(MUTED, "停止热键后可以更换运行进程。");
             }
@@ -2899,8 +2923,14 @@ impl App {
                     ui.add_space(6.0);
                 }
                 ui.horizontal(|ui| {
+                    let waiting = self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|w| !w.connected.load(Ordering::Relaxed));
                     let status = if self.running && self.enabled_mask() == 0 {
                         "功能已暂停"
+                    } else if self.running && waiting {
+                        "等待目标窗口"
                     } else if self.running {
                         "热键运行中"
                     } else if self.worker.is_some() {
@@ -2910,7 +2940,9 @@ impl App {
                     };
                     let (dot, _) =
                         ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                    let color = if self.running && self.enabled_mask() != 0 {
+                    let color = if self.running && waiting {
+                        Color32::from_rgb(255, 174, 66)
+                    } else if self.running && self.enabled_mask() != 0 {
                         ACCENT
                     } else {
                         MUTED
@@ -3041,7 +3073,7 @@ impl App {
                             .color(MUTED),
                     );
                     if INPUT_TEST {
-                        ui.label(RichText::new("  悬浮窗排序测试版").size(13.0).color(ACCENT));
+                        ui.label(RichText::new("  自动重连测试版").size(13.0).color(ACCENT));
                     }
                     ui.add_space(4.);
                     ui.separator();

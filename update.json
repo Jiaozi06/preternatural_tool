@@ -1,11 +1,11 @@
 {
-  "version": "1.6.12",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.12",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.12/LvwanToolbox-v1.6.12.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.12/LvwanToolbox-v1.6.12.exe",
+  "version": "1.6.13",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.13",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.13/LvwanToolbox-v1.6.13.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.13/LvwanToolbox-v1.6.13.exe",
   "changelog": [
-    "按住功能悬浮窗顶部即可拖动，松手后自动记住位置。可在设置中恢复默认位置。",
-    "在「设置 → 功能悬浮窗 → 显示项目与顺序」中勾选要显示的功能。悬浮窗高度随项目数量调整，隐藏项目不影响热键。",
-    "支持拖动左侧手柄排序，也可点击上下箭头微调。顺序自动保存，恢复默认顺序会保留勾选状态和悬浮窗位置。"
+    "游戏关闭后，热键服务自动进入「等待目标窗口」状态。游戏重启并回到前台时，自动识别新进程并恢复热键，收起到托盘后同样生效。",
+    "首次读取进程路径失败时自动重试。切换到桌面再返回同一游戏进程时，保留原有监听。",
+    "支持识别同一启动器下的普通版和数字版本目录。编号多开实例仍按所选程序的完整路径匹配。"
   ]
 }

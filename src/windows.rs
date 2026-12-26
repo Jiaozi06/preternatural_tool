@@ -601,10 +601,11 @@ fn clear_bindings() {
 }
 
 #[cfg(test)]
+pub(crate) static INPUT_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    static INPUT_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn consumed_hotkeys_hold_until_release_without_retriggering() {

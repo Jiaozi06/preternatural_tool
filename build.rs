@@ -6,7 +6,7 @@ fn main() -> std::io::Result<()> {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resource = winresource::WindowsResource::new();
         let edition = if std::env::var_os("CARGO_FEATURE_INPUT_TEST").is_some() {
-            " 悬浮窗排序测试版"
+            " 自动重连测试版"
         } else {
             ""
         };

@@ -22,6 +22,39 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 
 pub const GAME_EXE: &str = "preternatural.exe";
+
+// The launcher can switch between its base folder and a versioned build.
+// Do not follow another install, a renamed multi-instance EXE or a title match.
+pub fn same_launcher_game(selected: &str, candidate: &str) -> bool {
+    fn launcher(exe: &Path) -> Option<&Path> {
+        if !exe.file_name()?.to_str()?.eq_ignore_ascii_case(GAME_EXE) {
+            return None;
+        }
+        let directory = exe.parent()?;
+        let folder = directory.file_name()?.to_str()?.to_ascii_lowercase();
+        if folder != "preternatural"
+            && !folder
+                .strip_prefix("preternatural_")
+                .is_some_and(|version| {
+                    version
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+                })
+        {
+            return None;
+        }
+        directory.parent()
+    }
+    let candidate = Path::new(candidate);
+    let (Some(left), Some(right)) = (launcher(Path::new(selected)), launcher(candidate)) else {
+        return false;
+    };
+    processes::same_path(&left.to_string_lossy(), &right.to_string_lossy())
+        && right.join("FightLauncher").is_dir()
+        && candidate
+            .parent()
+            .is_some_and(|dir| validate_directory(dir).is_ok())
+}
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\超自然行动组";
 const REGISTRY_VIEWS: [u32; 2] = [RRF_SUBKEY_WOW6432KEY, RRF_SUBKEY_WOW6464KEY];
 
@@ -283,6 +316,46 @@ mod tests {
             let _ = fs::remove_dir(self.0.join("preternatural_Data"));
             let _ = fs::remove_dir(&self.0);
         }
+    }
+
+    #[test]
+    fn launcher_reconnect_is_limited_to_the_same_install_and_main_executable() {
+        let root = env::temp_dir().join(format!(
+            "lvwan-reconnect-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let selected = root.join("preternatural_1.34").join(GAME_EXE);
+        let base = InstallFixture::new(root.join("preternatural"));
+        let candidate = base.0.join(GAME_EXE);
+        let matches = |from: &Path, to: &Path| {
+            same_launcher_game(from.to_str().unwrap(), to.to_str().unwrap())
+        };
+        assert!(!matches(&selected, &candidate));
+        fs::create_dir(root.join("FightLauncher")).unwrap();
+        assert!(matches(&selected, &candidate));
+        assert!(!matches(
+            &selected.with_file_name("1_preternatural.exe"),
+            &candidate
+        ));
+        assert!(!matches(
+            &selected,
+            &candidate.with_file_name("2_preternatural.exe")
+        ));
+        assert!(!matches(
+            &root.join("other/preternatural_1.34").join(GAME_EXE),
+            &candidate
+        ));
+        assert!(!matches(
+            &root.join("preternatural_backup").join(GAME_EXE),
+            &candidate
+        ));
+        drop(base);
+        fs::remove_dir(root.join("FightLauncher")).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

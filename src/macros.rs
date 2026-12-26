@@ -193,11 +193,16 @@ pub enum RunExit {
 
 pub fn run(
     settings: &Settings,
+    focus: &mut ForegroundTarget,
     should_stop: impl Fn() -> bool,
     enabled: &AtomicUsize,
     cooldown: &AtomicUsize,
     ready: impl FnOnce(),
 ) -> io::Result<RunExit> {
+    let session = focus.session();
+    if session.is_none() {
+        return Ok(RunExit::RefreshHooks);
+    }
     // Drop active actions first so that shutdown releases their held inputs
     // before waiting for the hook threads to finish.
     let hotkeys = Hotkeys::install([
@@ -247,7 +252,6 @@ pub fn run(
         settings.whip_no_slow_charge_ms,
         settings.revolver_wait_ms,
     )?;
-    let mut focus = ForegroundTarget::new(settings.target_path.clone());
     let mut last_poll = Instant::now();
     let mut f_repeat = None;
     let mut side_toggled = false;
@@ -261,6 +265,10 @@ pub fn run(
         crate::diagnostics::MACRO_LOOP.record(poll.duration_since(last_poll));
         last_poll = poll;
         let target_pid = focus.matching_pid();
+        if focus.session() != session {
+            hotkeys.suspend();
+            return Ok(RunExit::RefreshHooks);
+        }
         let mut enabled = if target_pid != 0 {
             enabled.load(Ordering::Relaxed)
         } else {
