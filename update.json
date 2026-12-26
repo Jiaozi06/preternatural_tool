@@ -1,11 +1,12 @@
 {
-  "version": "1.6.13",
-  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.13",
-  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.13/LvwanToolbox-v1.6.13.exe",
-  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.13/LvwanToolbox-v1.6.13.exe",
+  "version": "1.6.14",
+  "sha256": "576bc38fe613bc13090dca5d556dccc0f4f7e8dea1401b3f3f1d97e48fa65c81",
+  "release_url": "https://github.com/Jiaozi06/preternatural_tool/releases/tag/v1.6.14",
+  "download_url": "https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.14/LvwanToolbox-v1.6.14.exe",
+  "mirror_download_url": "https://gh-proxy.com/https://github.com/Jiaozi06/preternatural_tool/releases/download/v1.6.14/LvwanToolbox-v1.6.14.exe",
   "changelog": [
-    "游戏关闭后，热键服务自动进入「等待目标窗口」状态。游戏重启并回到前台时，自动识别新进程并恢复热键，收起到托盘后同样生效。",
-    "首次读取进程路径失败时自动重试。切换到桌面再返回同一游戏进程时，保留原有监听。",
-    "支持识别同一启动器下的普通版和数字版本目录。编号多开实例仍按所选程序的完整路径匹配。"
+    "从 v1.6.13 或更早版本升级到本版后，仍需手动退出并重新打开工具箱一次。",
+    "从本版起，在启动提示或设置页点击「更新并重启工具箱」，更新成功后会自动保存配置、释放热键并重启。新版按「启动软件时自动开启热键」设置运行。",
+    "镜像更新会从 GitHub 官方源获取 SHA-256 校验值。无法获取或校验不通过时会停止更新，保留当前版本。"
   ]
 }

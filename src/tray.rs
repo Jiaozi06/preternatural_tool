@@ -10,6 +10,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::{Shell::*, WindowsAndMessaging::*};
 
 const TRAY_CALLBACK: u32 = WM_APP + 1;
+const UPDATE_READY: u32 = WM_APP + 2;
 const RESTORE: u32 = 1;
 const EXIT: u32 = 2;
 const STOP: u32 = 3;
@@ -91,6 +92,13 @@ impl Tray {
 
     pub fn hide(&self) -> bool {
         self.0.hide()
+    }
+
+    pub fn update_notifier(&self) -> impl FnOnce() + Send + 'static {
+        let window = self.0.window.get() as usize;
+        move || unsafe {
+            PostMessageW(window as HWND, UPDATE_READY, 0, 0);
+        }
     }
 }
 
@@ -281,6 +289,16 @@ unsafe extern "system" fn window_message(
                 .power_epoch
                 .store((epoch | 1).wrapping_add(1), Relaxed);
             return 1;
+        }
+        UPDATE_READY => {
+            // A hidden or minimized viewport may not poll the download channel.
+            if IsIconic(window) != 0 {
+                ShowWindow(window, SW_SHOWNOACTIVATE);
+            } else if IsWindowVisible(window) == 0 {
+                ShowWindow(window, SW_SHOWNA);
+            }
+            state.context.request_repaint();
+            return 0;
         }
         TRAY_CALLBACK => {
             if state.exiting.get() {

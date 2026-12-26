@@ -58,7 +58,7 @@ const WINDOW_TITLE: &str = if INPUT_TEST {
     concat!(
         "绿玩变异工具箱 v",
         env!("CARGO_PKG_VERSION"),
-        " 自动重连测试版 ©Jiaozi"
+        " 更新重启测试版 ©Jiaozi"
     )
 } else {
     concat!("绿玩变异工具箱 v", env!("CARGO_PKG_VERSION"), " ©Jiaozi")
@@ -271,7 +271,7 @@ struct App {
     update_receiver: Option<Receiver<Result<updates::OnlineManifest, String>>>,
     checking_startup_update: bool,
     startup_update_notice: Option<updates::OnlineManifest>,
-    download_receiver: Option<Receiver<Result<(), String>>>,
+    download_receiver: Option<Receiver<Result<updates::InstalledUpdate, String>>>,
     update_installed: bool,
     old_versions: Option<Vec<std::path::PathBuf>>,
     startup_cleanup_prompt: bool,
@@ -1147,17 +1147,12 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     dismiss = ui.button("稍后").clicked();
-                    download = ui.button("下载并替换当前版本").clicked();
+                    download = ui.button("更新并重启工具箱").clicked();
                 });
             });
         if download {
             if let Some(manifest) = self.startup_update_notice.take() {
-                let url = if self.update_mirror {
-                    manifest.mirror_download_url
-                } else {
-                    manifest.download_url
-                };
-                self.download_update(url, manifest.version);
+                self.download_update(manifest, ctx);
                 self.page = Page::Settings;
             }
         } else if dismiss || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -1165,17 +1160,31 @@ impl App {
         }
     }
 
-    fn download_update(&mut self, url: String, version: String) {
+    fn download_update(&mut self, manifest: updates::OnlineManifest, ctx: &egui::Context) {
         if self.download_receiver.is_some() || self.update_installed {
             return;
         }
-        self.download_status = Some(format!("正在下载 v{version}…"));
+        self.download_status = Some(format!(
+            "正在下载 v{}，更新成功后将自动重启工具箱。",
+            manifest.version
+        ));
+        let mirror = self.update_mirror;
+        let ctx = ctx.clone();
+        let wake = self.tray.as_ref().map(tray::Tray::update_notifier);
         let (sender, receiver) = mpsc::channel();
         self.download_receiver = Some(receiver);
         if let Err(error) = thread::Builder::new()
             .name("update-download".into())
             .spawn(move || {
-                let _ = sender.send(updates::download_update(&url, &version));
+                if sender
+                    .send(updates::download_update(&manifest, mirror))
+                    .is_ok()
+                {
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                    ctx.request_repaint();
+                }
             })
         {
             self.download_receiver = None;
@@ -2600,18 +2609,13 @@ impl App {
                 });
                 if newer {
                     ui.horizontal(|ui| {
-                        let download_url = if self.update_mirror {
-                            manifest.mirror_download_url.clone()
-                        } else {
-                            manifest.download_url.clone()
-                        };
                         let downloading = self.download_receiver.is_some();
                         let label = if self.update_installed {
-                            "已替换，请重新打开"
+                            "已安装新版"
                         } else if downloading {
                             "正在下载…"
                         } else {
-                            "下载并替换当前版本"
+                            "更新并重启工具箱"
                         };
                         if ui
                             .add_enabled(
@@ -2621,7 +2625,7 @@ impl App {
                             )
                             .clicked()
                         {
-                            self.download_update(download_url, manifest.version.clone());
+                            self.download_update(manifest.clone(), ui.ctx());
                         }
                         ui.hyperlink_to("版本详情", &manifest.release_url);
                     });
@@ -2843,14 +2847,26 @@ impl App {
         let confirming_hotkey = self.hotkey_conflict.is_some();
         if let Some(receiver) = &self.download_receiver {
             match receiver.try_recv() {
-                Ok(Ok(())) => {
+                Ok(Ok(installed)) => {
                     self.update_installed = true;
-                    self.download_status =
-                        Some("当前 EXE 已替换。请完全退出工具箱，再从原入口打开新版。".into());
                     self.download_receiver = None;
+                    match instance::launch_update(&installed.path) {
+                        Ok(()) => {
+                            self.stop();
+                            self.download_status = Some("已安装新版，正在重启工具箱…".into());
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            ctx.request_repaint();
+                            return;
+                        }
+                        Err(error) => {
+                            self.download_status = Some(format!(
+                                "新版已安装，但自动启动失败（{error}）。请完全退出后从原入口打开。"
+                            ));
+                        }
+                    }
                 }
                 Ok(Err(error)) => {
-                    self.download_status = Some(format!("下载失败：{error}"));
+                    self.download_status = Some(format!("更新失败：{error}"));
                     self.download_receiver = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -3073,7 +3089,7 @@ impl App {
                             .color(MUTED),
                     );
                     if INPUT_TEST {
-                        ui.label(RichText::new("  自动重连测试版").size(13.0).color(ACCENT));
+                        ui.label(RichText::new("  更新重启测试版").size(13.0).color(ACCENT));
                     }
                     ui.add_space(4.);
                     ui.separator();
@@ -3919,6 +3935,12 @@ fn recover_startup_window(mut viewport: egui::ViewportBuilder) -> egui::Viewport
 fn main() -> eframe::Result<()> {
     if unsafe { IsUserAnAdmin() } == 0 {
         startup_message("请通过 Windows 用户账户控制提示，以管理员身份运行工具箱。");
+        return Ok(());
+    }
+    if let Err(error) = instance::wait_for_update_exit() {
+        startup_message(&format!(
+            "自动重启失败（{error}）。请完全退出旧版后，从原入口打开新版。"
+        ));
         return Ok(());
     }
     let _instance = match instance::Instance::acquire() {

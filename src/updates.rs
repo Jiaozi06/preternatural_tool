@@ -1,14 +1,15 @@
 use std::ffi::c_void;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Networking::WinHttp::*;
+use windows_sys::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_SHARE_READ, VS_FIXEDFILEINFO,
 };
 
 const API_PATH: &str = "/Jiaozi06/preternatural_tool/main/update.json";
@@ -23,6 +24,8 @@ pub struct OnlineManifest {
     pub release_url: String,
     pub download_url: String,
     pub mirror_download_url: String,
+    #[serde(default)]
+    pub sha256: String,
     pub changelog: Vec<String>,
 }
 
@@ -51,24 +54,104 @@ pub fn fetch_manifest(mirror: bool) -> Result<OnlineManifest, String> {
     request_manifest(mirror).map_err(|error| error.to_string())
 }
 
-pub fn download_update(url: &str, version: &str) -> Result<(), String> {
+fn release_source(url: &str, version: &str) -> Result<(&'static str, String), String> {
     let version_is_safe = !version.is_empty()
         && version
             .bytes()
             .all(|byte| byte.is_ascii_digit() || byte == b'.');
-    if !version_is_safe {
+    if !version_is_safe || !is_newer(version, env!("CARGO_PKG_VERSION")) {
         return Err("更新版本号格式无效".into());
     }
-    let (host, path) = if let Some(path) = url.strip_prefix("https://github.com/") {
-        ("github.com", format!("/{path}"))
-    } else if let Some(path) = url.strip_prefix("https://gh-proxy.com/https://github.com/") {
-        ("gh-proxy.com", format!("/https://github.com/{path}"))
+    let path = format!(
+        "/Jiaozi06/preternatural_tool/releases/download/v{version}/LvwanToolbox-v{version}.exe"
+    );
+    let official = format!("https://github.com{path}");
+    if url == official {
+        Ok(("github.com", path))
+    } else if url == format!("https://gh-proxy.com/{official}") {
+        Ok(("gh-proxy.com", format!("/{official}")))
     } else {
-        return Err("下载地址不是受支持的 GitHub 源".into());
+        Err("更新地址与工具箱的发行版本不匹配".into())
+    }
+}
+
+fn verify_sha256(body: &[u8], expected: &str) -> Result<(), String> {
+    use std::fmt::Write;
+    let mut hash = [0u8; 32];
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            null(),
+            0,
+            body.as_ptr(),
+            body.len() as u32,
+            hash.as_mut_ptr(),
+            hash.len() as u32,
+        )
+    };
+    if status < 0 {
+        return Err("无法计算更新文件的 SHA-256".into());
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in hash {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    if !hex.eq_ignore_ascii_case(expected) {
+        return Err("更新文件与官方 SHA-256 不匹配，已取消更新。".into());
+    }
+    Ok(())
+}
+
+pub struct InstalledUpdate {
+    pub path: PathBuf,
+    _lock: fs::File,
+}
+
+// Keep the verified file read-only and non-replaceable until CreateProcess returns.
+fn lock_installed(path: PathBuf, body: &[u8]) -> io::Result<InstalledUpdate> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&path)?;
+    let mut buffer = [0u8; 16384];
+    if file.metadata()?.len() != body.len() as u64 {
+        return Err(io::Error::other("文件大小已改变"));
+    }
+    for chunk in body.chunks(buffer.len()) {
+        let part = &mut buffer[..chunk.len()];
+        file.read_exact(part)?;
+        if part != chunk {
+            return Err(io::Error::other("文件内容已改变"));
+        }
+    }
+    Ok(InstalledUpdate { path, _lock: file })
+}
+
+pub fn download_update(manifest: &OnlineManifest, mirror: bool) -> Result<InstalledUpdate, String> {
+    let version = &manifest.version;
+    let url = if mirror {
+        &manifest.mirror_download_url
+    } else {
+        &manifest.download_url
+    };
+    let (host, path) = release_source(url, version)?;
+    // A mirror must not be able to supply both an elevated executable and its trusted digest.
+    let expected = if mirror || host != "github.com" {
+        let official = fetch_manifest(false)
+            .map_err(|error| format!("无法获取官方校验值，请稍后重试。{error}"))?;
+        if official.version != *version || official.sha256.is_empty() {
+            return Err("镜像版本与官方校验信息不同步，请切换到官方源重试。".into());
+        }
+        official.sha256
+    } else {
+        manifest.sha256.clone()
     };
     let body = request_download(host, &path).map_err(|error| error.to_string())?;
     if body.len() < 2 || body.len() > 150 * 1024 * 1024 || body[..2] != *b"MZ" {
         return Err("下载内容不是有效的 Windows 程序".into());
+    }
+    if !expected.is_empty() {
+        verify_sha256(&body, &expected)?;
     }
     let current = std::env::current_exe()
         .and_then(|path| path.canonicalize())
@@ -84,7 +167,7 @@ pub fn download_update(url: &str, version: &str) -> Result<(), String> {
     let result = written
         .map_err(|error| format!("保存更新文件失败：{error}"))
         .and_then(|()| {
-            if toolbox_version(&temporary).as_deref() != Some(version) {
+            if toolbox_version(&temporary).as_ref() != Some(version) {
                 return Err("下载文件的产品或版本信息不匹配。".into());
             }
             replace_executable(&temporary, &current)
@@ -92,7 +175,9 @@ pub fn download_update(url: &str, version: &str) -> Result<(), String> {
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result
+    result?;
+    lock_installed(current, &body)
+        .map_err(|error| format!("无法确认安装文件，已取消自动重启：{error}"))
 }
 
 fn previous_executable(current: &Path) -> PathBuf {
@@ -455,5 +540,37 @@ mod tests {
         assert!(!is_newer("1.6", "1.6.0"));
         assert!(!is_newer("1.6.7", "1.6.8"));
         assert!(!is_newer("bad", "1.6.7"));
+    }
+
+    #[test]
+    fn restart_only_accepts_a_newer_toolbox_release_from_configured_sources() {
+        let url = "https://github.com/Jiaozi06/preternatural_tool/releases/download/v99.1.0/LvwanToolbox-v99.1.0.exe";
+        assert_eq!(release_source(url, "99.1.0").unwrap().0, "github.com");
+        assert_eq!(
+            release_source(&format!("https://gh-proxy.com/{url}"), "99.1.0")
+                .unwrap()
+                .0,
+            "gh-proxy.com"
+        );
+        assert!(release_source(&url.replace("Jiaozi06", "other"), "99.1.0").is_err());
+        assert!(release_source(url, "99.1.1").is_err());
+        assert!(release_source(&url.replace("99.1.0", "0.1.0"), "0.1.0").is_err());
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_sha256(b"abc", digest).is_ok());
+        assert!(verify_sha256(b"abd", digest).is_err());
+    }
+
+    #[test]
+    fn restart_keeps_installed_bytes_locked_until_launch() {
+        let path = std::env::temp_dir().join(format!("lvwan-test-lock-{}.tmp", std::process::id()));
+        fs::File::create_new(&path)
+            .unwrap()
+            .write_all(b"installed")
+            .unwrap();
+        assert!(lock_installed(path.clone(), b"tampered!").is_err());
+        let installed = lock_installed(path.clone(), b"installed").unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&path).is_err());
+        drop(installed);
+        fs::remove_file(path).unwrap();
     }
 }
